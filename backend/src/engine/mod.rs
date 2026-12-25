@@ -16,4 +16,5 @@ pub mod publisher;
 pub mod qa;
 pub mod sensory;
 pub mod site_runtime;
+pub mod story_ledger;
 pub mod task_gate;

@@ -483,8 +483,10 @@ impl NarrativePlanner {
 
     pub fn phase_for_year(world_year: f64) -> &'static WorldPhase {
         let year = world_year.max(0.0);
+        // Wrap smoothly after year 10 so the worldline never permanently freezes in the final phase.
+        let cycled = if year >= 10.0 { year % 10.0 } else { year };
         for p in WORLD_PHASES {
-            if p.year_start <= year && year < p.year_end {
+            if p.year_start <= cycled && cycled < p.year_end {
                 return p;
             }
         }

@@ -1,4 +1,4 @@
-use crate::adapters::llm::{ChatMessage, LlmAdapter, LlmError, LlmUsage};
+use crate::adapters::llm::{ChatMessage, LlmAdapter, LlmError, LlmUsage, SamplingOptions};
 use crate::db::DbPool;
 use crate::engine::anti_perfection;
 use crate::engine::config_store::ConfigStore;
@@ -11,9 +11,15 @@ use crate::engine::narrative::{
 };
 use crate::engine::notification::NotificationManager;
 use crate::engine::persona::PersonaEngine;
-use crate::engine::prompt_builder::build_prompt;
+use crate::engine::prompt_builder::{
+    build_critic_messages, build_fact_extractor_messages, build_planner_messages,
+    build_writer_messages,
+};
 use crate::engine::publisher::HugoPublisher;
 use crate::engine::qa::QaEngine;
+use crate::engine::story_ledger::{
+    find_form, parse_json_object, CriticReview, EpisodePlan, ExtractedFact, StoryLedger,
+};
 use crate::engine::task_gate::TaskGate;
 use crate::models::{
     build_publish_decision, row_to_post, row_to_task, Event, GenerationTask, Persona, Post,
@@ -274,11 +280,41 @@ impl GenerationOrchestrator {
         let task_snapshot = self
             .get_task(task_id)?
             .ok_or_else(|| anyhow::anyhow!("task missing"))?;
-        let (context, snapshot_val) = self
+        let (context, mut snapshot_val) = self
             .context_builder
             .build(&task_snapshot, event, persona)
             .await;
-        let (base_prompt, prompt_summary) = build_prompt(&context);
+
+        let real_llm = self.has_real_llm();
+        let disable_thinking_init = self
+            .config
+            .get_bool("llm.disable_thinking", self.disable_thinking_default);
+
+        // Stage 1: Dynamic Planner (only when real LLM is configured).
+        let episode_plan: Option<EpisodePlan> = if real_llm {
+            self.run_planner(task_id, &context, disable_thinking_init)
+                .await
+        } else {
+            None
+        };
+
+        let (writer_messages, prompt_summary) =
+            build_writer_messages(&context, episode_plan.as_ref());
+        let writer_system = writer_messages
+            .first()
+            .map(|m| m.content.clone())
+            .unwrap_or_default();
+        let base_prompt = writer_messages
+            .get(1)
+            .map(|m| m.content.clone())
+            .unwrap_or_default();
+
+        if let Some(obj) = snapshot_val.as_object_mut() {
+            obj.insert("rendered_prompt".into(), json!(base_prompt));
+            if let Some(ref p) = episode_plan {
+                obj.insert("episode_plan".into(), json!(p));
+            }
+        }
 
         {
             let conn = self.pool.get()?;
@@ -306,6 +342,10 @@ impl GenerationOrchestrator {
                 "anti_perfection": context.anti_perfection,
                 "memory_hits": context.memory_hits.len(),
                 "event_id": event.map(|e| e.id),
+                "form": context.chosen_form_id,
+                "hook": context.chosen_hook_id,
+                "focus_thread": context.focus_thread_id,
+                "planned": episode_plan.is_some(),
             }),
         );
 
@@ -317,11 +357,11 @@ impl GenerationOrchestrator {
             .and_then(|s| s.trim().parse::<i64>().ok())
             .filter(|&v| v > 0)
             .unwrap_or(2400);
-        let mut disable_thinking = self
-            .config
-            .get_bool("llm.disable_thinking", self.disable_thinking_default);
+        let mut disable_thinking = disable_thinking_init;
+        let form_temp_offset = find_form(&context.chosen_form_id).temp_offset;
         let mut prompt = base_prompt.clone();
         let mut retry_count = 0i64;
+        let mut critic_polished = false;
         let max_retries = task_snapshot.max_retries;
         let final_content;
         let final_qa;
@@ -335,9 +375,11 @@ impl GenerationOrchestrator {
 
             let (content, usage, latency) = self
                 .generate_once(
+                    &writer_system,
                     &prompt,
                     persona,
                     context.anti_perfection,
+                    form_temp_offset,
                     max_tokens,
                     disable_thinking,
                 )
@@ -457,6 +499,8 @@ impl GenerationOrchestrator {
                     "title_reason": qa_result.get("title_reason"),
                     "opening_ok": qa_result.get("opening_ok"),
                     "opening_reason": qa_result.get("opening_reason"),
+                    "cliche_ok": qa_result.get("cliche_ok"),
+                    "cliche_hits": qa_result.get("cliche_hits"),
                     "integrity_ok": qa_result.get("integrity_ok"),
                     "integrity_reason": qa_result.get("integrity_reason"),
                 }),
@@ -513,6 +557,30 @@ impl GenerationOrchestrator {
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
             {
+                // Stage 3: Literary Critic (max 1 targeted polish when real LLM is active).
+                if real_llm && !critic_polished && retry_count < max_retries {
+                    if let Some(review) = self
+                        .run_critic(
+                            task_id,
+                            &content,
+                            episode_plan.as_ref(),
+                            &context.ledger.cooldown_motifs,
+                            disable_thinking,
+                        )
+                        .await
+                    {
+                        if review.needs_revision() && !review.revision_instruction.trim().is_empty()
+                        {
+                            critic_polished = true;
+                            retry_count += 1;
+                            self.set_retry_count(task_id, retry_count);
+                            self.transition(task_id, "rewrite_pending", None, None, None)
+                                .await?;
+                            prompt = build_critic_revision_prompt(&base_prompt, &content, &review);
+                            continue;
+                        }
+                    }
+                }
                 final_content = content;
                 final_qa = qa_result;
                 break;
@@ -614,52 +682,293 @@ impl GenerationOrchestrator {
             .transition(task_id, "published", None, None, None)
             .await?;
 
-        let narrative_val = context
-            .narrative_card
-            .as_ref()
-            .and_then(|c| serde_json::to_value(c).ok());
-        let _ = self
-            .memory
-            .create_from_article(&post, persona.id, narrative_val.as_ref())
-            .await;
+        // Stage 4: Structured Fact Extraction + StoryLedger evolution.
+        let extracted_fact = if real_llm {
+            self.run_fact_extractor(
+                task_id,
+                &post.title,
+                &post.content_markdown,
+                &context.ledger.active_threads,
+                disable_thinking,
+            )
+            .await
+        } else {
+            None
+        };
+
+        if let Some(ref fact) = extracted_fact {
+            let _ = self
+                .memory
+                .create_from_extracted_fact(&post, persona.id, fact, &context.chosen_form_id)
+                .await;
+            let mut updated_ledger = context.ledger.clone();
+            updated_ledger.apply_episode(
+                post.id,
+                &post.title,
+                &context.chosen_form_id,
+                &context.chosen_hook_id,
+                fact,
+            );
+            let _ = self.config.set(
+                &StoryLedger::state_key(persona.id),
+                Some(&updated_ledger.to_json()),
+                Some("narrative"),
+                Some(false),
+            );
+        } else {
+            let narrative_val = context
+                .narrative_card
+                .as_ref()
+                .and_then(|c| serde_json::to_value(c).ok());
+            let _ = self
+                .memory
+                .create_from_article(&post, persona.id, narrative_val.as_ref())
+                .await;
+            let mut updated_ledger = context.ledger.clone();
+            let fallback_fact = ExtractedFact {
+                what_happened: post.summary.chars().take(60).collect(),
+                thread_id: if context.focus_thread_id.is_empty() {
+                    None
+                } else {
+                    Some(context.focus_thread_id.clone())
+                },
+                ..ExtractedFact::default()
+            };
+            updated_ledger.apply_episode(
+                post.id,
+                &post.title,
+                &context.chosen_form_id,
+                &context.chosen_hook_id,
+                &fallback_fact,
+            );
+            let _ = self.config.set(
+                &StoryLedger::state_key(persona.id),
+                Some(&updated_ledger.to_json()),
+                Some("narrative"),
+                Some(false),
+            );
+        }
         let _ = self
             .advance_narrative(persona.id, context.narrative_card.as_ref(), &post, task_id)
             .await;
         self.append_trace(
             task_id,
             "memory_created",
-            json!({"post_id": post.id, "persona_id": persona.id}),
+            json!({
+                "post_id": post.id,
+                "persona_id": persona.id,
+                "structured_fact": extracted_fact.is_some(),
+            }),
         );
         Ok(published_task)
     }
 
+    fn has_real_llm(&self) -> bool {
+        let base_url = self.config.get("llm.base_url", "").unwrap_or_default();
+        let api_key = self.config.get("llm.api_key", "").unwrap_or_default();
+        let model_id = self.config.get("llm.model_id", "").unwrap_or_default();
+        !base_url.trim().is_empty() && !api_key.trim().is_empty() && !model_id.trim().is_empty()
+    }
+
+    async fn run_planner(
+        &self,
+        task_id: i64,
+        ctx: &crate::engine::prompt_builder::GenerationContext,
+        disable_thinking: bool,
+    ) -> Option<EpisodePlan> {
+        let base_url = self.config.get("llm.base_url", "").ok()?;
+        let api_key = self.config.get("llm.api_key", "").ok()?;
+        let model_id = self.config.get("llm.model_id", "").ok()?;
+        let msgs = build_planner_messages(ctx);
+        let sampling = SamplingOptions {
+            temperature: 0.9,
+            frequency_penalty: Some(0.25),
+            presence_penalty: Some(0.25),
+        };
+        let (raw, usage, latency) = match self
+            .llm
+            .chat_with_options(
+                &base_url,
+                &api_key,
+                &model_id,
+                &msgs,
+                sampling,
+                1000,
+                disable_thinking,
+            )
+            .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                self.append_trace(
+                    task_id,
+                    "planner_skipped",
+                    json!({"error": err.to_string()}),
+                );
+                return None;
+            }
+        };
+        let _ = self.cost.record(
+            Some(task_id),
+            "planner",
+            &model_id,
+            usage.prompt_tokens,
+            usage.completion_tokens,
+            latency,
+        );
+        let parsed = parse_json_object::<EpisodePlan>(&raw);
+        self.append_trace(
+            task_id,
+            "planner_completed",
+            json!({
+                "ok": parsed.is_some(),
+                "latency_ms": latency,
+                "plan": parsed,
+            }),
+        );
+        parsed
+    }
+
+    async fn run_critic(
+        &self,
+        task_id: i64,
+        draft: &str,
+        plan: Option<&EpisodePlan>,
+        cooldown_motifs: &[String],
+        disable_thinking: bool,
+    ) -> Option<CriticReview> {
+        let base_url = self.config.get("llm.base_url", "").ok()?;
+        let api_key = self.config.get("llm.api_key", "").ok()?;
+        let model_id = self.config.get("llm.model_id", "").ok()?;
+        let msgs = build_critic_messages(draft, plan, cooldown_motifs);
+        let (raw, usage, latency) = match self
+            .llm
+            .chat(
+                &base_url,
+                &api_key,
+                &model_id,
+                &msgs,
+                0.2,
+                600,
+                disable_thinking,
+            )
+            .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                self.append_trace(task_id, "critic_skipped", json!({"error": err.to_string()}));
+                return None;
+            }
+        };
+        let _ = self.cost.record(
+            Some(task_id),
+            "critic",
+            &model_id,
+            usage.prompt_tokens,
+            usage.completion_tokens,
+            latency,
+        );
+        let parsed = parse_json_object::<CriticReview>(&raw);
+        self.append_trace(
+            task_id,
+            "critic_completed",
+            json!({
+                "ok": parsed.is_some(),
+                "latency_ms": latency,
+                "review": parsed,
+                "needs_revision": parsed.as_ref().map(|r| r.needs_revision()).unwrap_or(false),
+            }),
+        );
+        parsed
+    }
+
+    async fn run_fact_extractor(
+        &self,
+        task_id: i64,
+        title: &str,
+        content: &str,
+        active_threads: &[crate::engine::story_ledger::StoryThread],
+        disable_thinking: bool,
+    ) -> Option<ExtractedFact> {
+        let base_url = self.config.get("llm.base_url", "").ok()?;
+        let api_key = self.config.get("llm.api_key", "").ok()?;
+        let model_id = self.config.get("llm.model_id", "").ok()?;
+        let msgs = build_fact_extractor_messages(title, content, active_threads);
+        let (raw, usage, latency) = match self
+            .llm
+            .chat(
+                &base_url,
+                &api_key,
+                &model_id,
+                &msgs,
+                0.2,
+                700,
+                disable_thinking,
+            )
+            .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                self.append_trace(
+                    task_id,
+                    "fact_extract_skipped",
+                    json!({"error": err.to_string()}),
+                );
+                return None;
+            }
+        };
+        let _ = self.cost.record(
+            Some(task_id),
+            "fact_extract",
+            &model_id,
+            usage.prompt_tokens,
+            usage.completion_tokens,
+            latency,
+        );
+        let parsed = parse_json_object::<ExtractedFact>(&raw);
+        self.append_trace(
+            task_id,
+            "fact_extract_completed",
+            json!({
+                "ok": parsed.is_some(),
+                "latency_ms": latency,
+                "fact": parsed,
+            }),
+        );
+        parsed
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn generate_once(
         &self,
+        system_prompt: &str,
         prompt: &str,
         persona: &Persona,
         anti_perf: bool,
+        form_temp_offset: f64,
         max_tokens: i64,
         disable_thinking: bool,
     ) -> Result<(String, LlmUsage, i64)> {
         let base_url = self.config.get("llm.base_url", "")?;
         let api_key = self.config.get("llm.api_key", "")?;
         let model_id = self.config.get("llm.model_id", "")?;
-        let mut temperature = generation_temperature(persona, anti_perf);
+        let mut temperature =
+            (generation_temperature(persona, anti_perf) + form_temp_offset).clamp(0.45, 1.05);
         let mut eff_max = max_tokens.max(512);
-        let mut extra = String::new();
         if anti_perf {
             let ap = anti_perfection::modify_params(persona);
-            temperature = ap.temperature;
+            temperature = ap.temperature.clamp(0.75, 1.15);
             eff_max = eff_max.max(2400);
-            extra = format!(" {}", ap.extra_prompt);
         }
+        let sampling = SamplingOptions {
+            temperature,
+            frequency_penalty: Some(0.35),
+            presence_penalty: Some(0.35),
+        };
         let messages = vec![
             ChatMessage {
                 role: "system".to_string(),
-                content: format!(
-                    "以人格 {} 的第一人称写作。正文叙述者只能自称“我”或人格设定中的自称，禁止用“你”“您”“你们”作为叙事视角。保持克制、具体、人格一致。{extra}",
-                    persona.name
-                ),
+                content: system_prompt.to_string(),
             },
             ChatMessage {
                 role: "user".to_string(),
@@ -668,12 +977,12 @@ impl GenerationOrchestrator {
         ];
         Ok(self
             .llm
-            .chat(
+            .chat_with_options(
                 &base_url,
                 &api_key,
                 &model_id,
                 &messages,
-                temperature,
+                sampling,
                 eff_max,
                 disable_thinking,
             )
@@ -1336,6 +1645,7 @@ pub fn has_qa_hard_fail(qa: &Value) -> bool {
         "format_ok",
         "title_ok",
         "opening_ok",
+        "cliche_ok",
         "length_ok",
     ] {
         if qa.get(key).and_then(Value::as_bool) == Some(false) {
@@ -1389,6 +1699,15 @@ pub fn qa_rewrite_failure(qa: &Value) -> (String, &'static str) {
                 .unwrap_or("opening near-duplicate")
                 .to_string(),
             "opening_near_duplicate",
+        );
+    }
+    if qa.get("cliche_ok").and_then(Value::as_bool) == Some(false) {
+        return (
+            qa.get("cliche_reason")
+                .and_then(Value::as_str)
+                .unwrap_or("wuxia cliche overuse")
+                .to_string(),
+            "cliche_overuse",
         );
     }
     if qa.get("length_ok").and_then(Value::as_bool) == Some(false) {
@@ -1461,6 +1780,7 @@ fn build_rewrite_prompt(base_prompt: &str, content: &str, qa_result: &Value) -> 
         "format_reason",
         "title_reason",
         "opening_reason",
+        "cliche_reason",
     ] {
         if let Some(r) = qa_result.get(reason_key).and_then(Value::as_str) {
             if !r.trim().is_empty() {
@@ -1476,12 +1796,29 @@ fn build_rewrite_prompt(base_prompt: &str, content: &str, qa_result: &Value) -> 
     let excerpt: String = content.chars().take(600).collect();
     format!(
         "{base_prompt}\n\n\
-         Previous draft excerpt (do NOT copy):\n{excerpt}\n\n\
-         Issues to fix: {issue_str}.\n\
-         Rewrite from scratch: keep the same persona and task card, but use a new scene detail, \
-         new concrete action, and new narrative progression. Strict first-person narration (我/属下). \
-         First non-empty line must be Markdown H1 '# 具体题目', followed by one blank line. \
-         Title must be unique. Opening ~40 chars must not near-copy prior posts. Respect length limits."
+         上一版问题：{issue_str}。\n\
+         上一版开头参考（严禁照抄）：{excerpt}\n\
+         请从头重写一篇：保留相同的大纲与人物，但彻底更换句式、动词与开场方式，\
+         删掉所有命中的套话。正文叙述严格使用第一人称（我/属下；引号内他人对白可出现“你”）。\
+         首行必须是 `# 具体题目`，空一行接正文，满足篇幅要求。"
+    )
+}
+
+fn build_critic_revision_prompt(base_prompt: &str, draft: &str, review: &CriticReview) -> String {
+    let issues = review.issues.join("；");
+    format!(
+        "{base_prompt}\n\n\
+         下面是初稿：\n{draft}\n\n\
+         审稿编辑评分：新鲜度 {}/10、具象度 {}/10、声口 {}/10、推进感 {}/10。\n\
+         核心问题：{issues}\n\
+         精准修改指令：{}\n\
+         请基于编辑建议**重写并润色**初稿：保留好的细节，补足具体动作与推进感，\
+         剔除一切陈词滥调，不要解释改动过程，直接输出完整 `# 标题` + 正文 Markdown。",
+        review.freshness,
+        review.concreteness,
+        review.voice,
+        review.progression,
+        review.revision_instruction.trim()
     )
 }
 

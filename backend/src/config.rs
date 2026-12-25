@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use tracing::warn;
 
 pub const DEFAULT_JWT_SECRET: &str = "quanzhen-dev-secret-please-change-before-production-2026";
-pub const APP_VERSION: &str = "2.0.0";
+pub const APP_VERSION: &str = "2.1.0";
 
 pub const CLOUDFLARE_CIDRS: &[&str] = &[
     "103.21.244.0/22",

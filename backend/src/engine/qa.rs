@@ -19,6 +19,33 @@ const SECOND_PERSON_MARKERS: &[&str] = &["你", "您"];
 const DEFAULT_OPENING_SIM_THRESHOLD: f64 = 0.85;
 const OPENING_LOOKBACK_POSTS: usize = 30;
 
+/// High-frequency AI cliché ticks observed across the 97-post Quanzhen corpus.
+const WUXIA_CLICHE_PHRASES: &[&str] = &[
+    "灯焰跳了一下",
+    "灯火跳了一下",
+    "微不可察地",
+    "微不可察",
+    "袖中攥紧",
+    "在袖里攥紧",
+    "袖里的手指",
+    "指甲抵进掌心",
+    "咯吱一声",
+    "眉梢动了一下",
+    "眉间那道",
+    "像什么似的",
+    "筛出一片",
+    "一点钝痛",
+    "点到为止",
+    "没有接话",
+    "没接话",
+    "垂眼",
+    "不动声色",
+    "半步之后",
+    "停了半息",
+    "迟了半拍",
+    "慢慢收拢",
+];
+
 #[derive(Clone)]
 pub struct QaEngine {
     pool: DbPool,
@@ -45,6 +72,7 @@ impl QaEngine {
         let (title_ok, title_reason, title_clash_id) = self.check_title_unique(content, persona_id);
         let (opening_ok, opening_reason, opening_clash_id, opening_score) =
             self.check_opening_fingerprint(content, persona_id);
+        let (cliche_ok, cliche_hits, cliche_reason) = check_cliches(content);
         let dup = self.check_duplicate(content, persona_id).await;
         let duplicate_ok = dup
             .get("duplicate_ok")
@@ -62,12 +90,12 @@ impl QaEngine {
             template_ok,
             language_ok,
             perspective_ok,
-            format_ok && title_ok && opening_ok,
+            format_ok && title_ok && opening_ok && cliche_ok,
             duplicate_ok,
             integrity_ok,
             duplicate_review_required,
         );
-        if (!title_ok || !opening_ok) && risk_level == "low" {
+        if (!title_ok || !opening_ok || !cliche_ok) && risk_level == "low" {
             risk_level = "medium";
         }
 
@@ -79,6 +107,7 @@ impl QaEngine {
             && format_ok
             && title_ok
             && opening_ok
+            && cliche_ok
             && integrity_ok
             && !duplicate_review_required;
 
@@ -98,6 +127,9 @@ impl QaEngine {
             "opening_reason": opening_reason,
             "opening_clash_post_id": opening_clash_id,
             "opening_score": opening_score,
+            "cliche_ok": cliche_ok,
+            "cliche_hits": cliche_hits,
+            "cliche_reason": cliche_reason,
             "duplicate_ok": duplicate_ok,
             "duplicate_score": dup.get("duplicate_score").cloned().unwrap_or(Value::Null),
             "duplicate_post_id": dup.get("duplicate_post_id").cloned().unwrap_or(Value::Null),
@@ -550,6 +582,49 @@ fn body_text(content: &str) -> String {
         .filter(|l| !l.trim_start().starts_with('#'))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Detects overused wuxia AI cliché ticks and the repetitive "时辰 + 光/日头从……漏下来" opening template.
+pub fn check_cliches(content: &str) -> (bool, Vec<String>, String) {
+    static CLICHE_OPEN_RE: OnceLock<Regex> = OnceLock::new();
+    let body = body_text(content);
+    let mut hits = Vec::new();
+    let mut total_count = 0usize;
+    let mut repeated_same = false;
+
+    for &phrase in WUXIA_CLICHE_PHRASES {
+        let cnt = body.matches(phrase).count();
+        if cnt > 0 {
+            total_count += cnt;
+            if cnt >= 2 {
+                repeated_same = true;
+                hits.push(format!("{phrase}×{cnt}"));
+            } else {
+                hits.push(phrase.to_string());
+            }
+        }
+    }
+
+    let opening: String = body.chars().take(65).collect();
+    let open_re = CLICHE_OPEN_RE.get_or_init(|| {
+        Regex::new(r"(午后|未时|巳时|巳正|申时|黄昏|入夜|天刚泛青|薄明).{0,32}(日头|日光|懒阳|光|天光|风).{0,22}(漏下来|斜下来|筛出)").unwrap()
+    });
+    let opening_cliche = open_re.is_match(&opening);
+    if opening_cliche {
+        hits.push("开场套路:时辰+光从缝里漏下来".to_string());
+    }
+
+    if opening_cliche {
+        return (false, hits, "opening_cliche_template".to_string());
+    }
+    if total_count >= 4 || repeated_same {
+        return (
+            false,
+            hits.clone(),
+            format!("cliche_density_too_high: {}", hits.join("、")),
+        );
+    }
+    (true, hits, String::new())
 }
 
 pub fn strip_quoted_dialogue(text: &str) -> String {

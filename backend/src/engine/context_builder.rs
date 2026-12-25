@@ -7,8 +7,9 @@ use crate::engine::narrative::{
 };
 use crate::engine::persona::PersonaEngine;
 use crate::engine::prompt_builder::{GenerationContext, RecentPostContext};
+use crate::engine::story_ledger::{temporal_context_for_date, StoryLedger};
 use crate::models::{row_to_post, row_to_sensory, Event, GenerationTask, Persona, SensorySnapshot};
-use crate::utils::json_loads_or;
+use crate::utils::{json_loads_or, utcnow};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -45,10 +46,29 @@ impl ContextBuilder {
             RECENT_ARTICLE_MEMORY_EXCLUDE_COUNT,
             RECENT_ARTICLE_MEMORY_EXCLUDE_HOURS,
         );
-        let query = build_search_query(task, persona, event);
+
+        let temporal = temporal_context_for_date(utcnow());
+        let ledger = self.load_or_seed_ledger(persona);
+        let seed_mat = format!(
+            "{}:{}:{}:{}",
+            persona.id,
+            task.id,
+            temporal.date,
+            ledger.recent_episodes.len()
+        );
+        let (chosen_form, chosen_hook, focus_thread) = ledger.pick_next_turn(&seed_mat);
+
+        // FIX v2.1: Dynamic memory search query built from focus thread + narrative form + event,
+        // NOT the static full persona identity/worldview blob that caused echo-chamber retrieval!
+        let query = build_dynamic_search_query(
+            focus_thread.map(|t| (t.title.as_str(), t.summary.as_str())),
+            chosen_form.label,
+            event,
+            task,
+        );
         let memory_hits = self
             .memory
-            .search(&query, persona.id, 6, None, &excluded_ids)
+            .search(&query, persona.id, 5, None, &excluded_ids)
             .await;
 
         let snapshot = self.latest_valid_snapshot();
@@ -71,10 +91,24 @@ impl ContextBuilder {
             .to_string();
 
         let cold_start = memory_hits.is_empty();
+        let focus_thread_id = focus_thread.map(|t| t.id.clone()).unwrap_or_default();
+        let focus_thread_title = focus_thread.map(|t| t.title.clone()).unwrap_or_default();
+        let ledger_brief = ledger.format_compact_brief(focus_thread);
+
         let snap_val = json!({
             "persona_id": persona.id,
             "event_id": event.map(|e| e.id),
             "event_type": event.map(|e| e.event_type.as_str()),
+            "temporal": temporal,
+            "narrative_form": chosen_form.id,
+            "narrative_form_label": chosen_form.label,
+            "lord_policy": chosen_form.lord_policy,
+            "opening_hook": chosen_hook.id,
+            "opening_hook_label": chosen_hook.label,
+            "focus_thread_id": focus_thread_id,
+            "focus_thread_title": focus_thread_title,
+            "cooldown_motifs": ledger.cooldown_motifs,
+            "memory_search_query": query,
             "memory_hits": memory_hits,
             "excluded_memory_ids": excluded_ids,
             "sensory_snapshot_id": snapshot.as_ref().map(|s| s.id),
@@ -96,8 +130,32 @@ impl ContextBuilder {
             cold_start,
             site_title,
             narrative_card: Some(narrative_card),
+            temporal,
+            ledger,
+            ledger_brief,
+            chosen_form_id: chosen_form.id.to_string(),
+            chosen_hook_id: chosen_hook.id.to_string(),
+            focus_thread_id,
         };
         (ctx, snap_val)
+    }
+
+    pub fn load_or_seed_ledger(&self, persona: &Persona) -> StoryLedger {
+        let key = StoryLedger::state_key(persona.id);
+        let raw = self.config.get(&key, "").unwrap_or_default();
+        if let Some(ledger) = StoryLedger::from_json(Some(&raw)) {
+            if !ledger.active_threads.is_empty() || !ledger.recent_episodes.is_empty() {
+                return ledger;
+            }
+        }
+        let seeded = StoryLedger::seed_quanzhen_canon();
+        let _ = self.config.set(
+            &key,
+            Some(&seeded.to_json()),
+            Some("narrative"),
+            Some(false),
+        );
+        seeded
     }
 
     fn build_narrative_card(
@@ -218,29 +276,38 @@ impl ContextBuilder {
     }
 }
 
-/// FIX: Do not append empty "{}" JSON placeholder from task.context_snapshot into search query.
-fn build_search_query(task: &GenerationTask, persona: &Persona, event: Option<&Event>) -> String {
-    let mut pieces = vec![
-        persona.identity_setting.as_str(),
-        persona.worldview_setting.as_str(),
-        "世界线 关系状态 姐姐 密令 旧伤",
-    ];
+fn build_dynamic_search_query(
+    focus_thread: Option<(&str, &str)>,
+    form_label: &str,
+    event: Option<&Event>,
+    task: &GenerationTask,
+) -> String {
+    let mut pieces: Vec<String> = Vec::new();
+    if let Some((title, summary)) = focus_thread {
+        pieces.push(title.to_string());
+        if !summary.trim().is_empty() {
+            pieces.push(summary.to_string());
+        }
+    }
+    pieces.push(form_label.to_string());
     if let Some(ev) = event {
         if !ev.normalized_semantic.trim().is_empty() {
-            pieces.push(&ev.normalized_semantic);
+            pieces.push(ev.normalized_semantic.clone());
         }
-        if !ev.source.trim().is_empty() {
-            pieces.push(&ev.source);
-        }
-        pieces.push(&ev.event_type);
     }
     let snap = task.context_snapshot.trim();
-    if !snap.is_empty() && snap != "{}" {
-        pieces.push(snap);
+    if !snap.is_empty() && snap != "{}" && snap.len() < 200 {
+        pieces.push(snap.to_string());
     }
-    pieces
+    let joined = pieces
         .into_iter()
-        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(" ");
+    if joined.is_empty() {
+        "暗线 伏笔 旧伤".to_string()
+    } else {
+        joined
+    }
 }

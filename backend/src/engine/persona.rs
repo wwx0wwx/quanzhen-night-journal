@@ -34,7 +34,7 @@ pub fn default_lexicon() -> HashMap<String, String> {
         "四野风声不断，像有太多目光正擦过檐角。".into(),
     );
     m.insert("api_slow".into(), "心意传出去很久，回音却迟迟未归。".into());
-    m.insert("normal".into(), "身心尚稳，灵台像擦净后的镜面。".into());
+    m.insert("normal".into(), "呼吸平稳，经脉无波。".into());
     m
 }
 
@@ -429,21 +429,19 @@ impl PersonaEngine {
         let defaults = default_lexicon();
         let lexicon: HashMap<String, String> =
             json_loads_or(&persona.sensory_lexicon, defaults.clone());
-        if tags.is_empty() {
-            return lexicon
-                .get("normal")
-                .or_else(|| defaults.get("normal"))
-                .cloned()
-                .unwrap_or_default();
+        // Strip internal diagnostic tags (e.g. `scope:container`) so they never leak into prompts.
+        let meaningful: Vec<&str> = tags
+            .iter()
+            .map(|t| t.trim())
+            .filter(|t| !t.is_empty() && !t.starts_with("scope:") && *t != "normal")
+            .collect();
+        // Suppress repetitive boilerplate when system load is completely normal.
+        if meaningful.is_empty() {
+            return String::new();
         }
-        tags.iter()
-            .map(|t| {
-                lexicon
-                    .get(t)
-                    .or_else(|| defaults.get(t))
-                    .cloned()
-                    .unwrap_or_else(|| t.clone())
-            })
+        meaningful
+            .into_iter()
+            .filter_map(|t| lexicon.get(t).or_else(|| defaults.get(t)).cloned())
             .collect::<Vec<_>>()
             .join(" ")
     }

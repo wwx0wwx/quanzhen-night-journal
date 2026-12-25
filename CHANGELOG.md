@@ -2,6 +2,26 @@
 
 本文件记录全真夜记各版本的主要变更。
 
+## [2.1.0] - 2026-12-25
+
+### Added — Living Story Engine & Anti-Repetition Overhaul
+- **动态故事账本（`StoryLedger`）**：新增 `backend/src/engine/story_ledger.rs`，持久追踪活跃伏笔线（`active_threads`）、NPC 名册（`npcs`）、身体/随身状态（`physical_state`）、近 12 篇结构化事件档案（`recent_episodes`）与冷却意象标签（`cooldown_motifs`）；内置全真 97 篇历史连载的忠实初始设定（邕州旧档、青石渡、姐姐南行延期、北院砖松；老赵、小陆、姐姐、东市老陈、周管事）。
+- **二十四节气与月相时间锚点**：按当前真实日期本地推算节气、季节、近似月相与氛围提示，注入当期夜记。
+- **7 种叙事文体与 5 种开场钩子强制轮转**：`外勤实录 / 物证旧档 / 市井暗察 / 克制对白 / 行路断章 / 旁人侧写 / 生活缝隙` 避开最近 4 篇文体；强制约 35–40% 篇幅中王爷不直接出场，打破“三人封闭房间”循环。
+- **多阶段生成管线（Planner → Writer → Critic → Fact Extractor）**：
+  - **Planner**：动态构思新事件、新地点、核心物件、开场钩子与 3–4 个剧情节拍，彻底告别 23 条静态场景循环；
+  - **Writer**：上下文精简至 ~1,500–1,800 tokens，回避清单仅传极短标签不再塞入 14 段旧开场原文（消除粉红大象效应），启用 `frequency_penalty` / `presence_penalty` 与动态温度（遇到不支持 penalty 的网关自动回退）；
+  - **Critic**：文学编辑视角 4 维打分（新鲜度/具象度/声口/推进感），低分自动触发最多 1 次定向润色；
+  - **Fact Extractor**：发文后提取结构化剧情事实写入 L2 记忆，并真实推进 `StoryLedger` 伏笔与状态。
+- **QA 反套话密度检测（`cliche_ok`）**：拦截高频武侠 AI 陈词滥调（`灯焰跳了一下`、`微不可察地`、`袖中攥紧`、`指甲抵进掌心`、`咯吱一声` 等）以及 `"时辰 + 日头/光从……漏下来"` 开场套路，触发定向重写。
+
+### Fixed
+- 修复 `sensory.rs` 注入 `scope:container` 调试标签到中文 Prompt 的问题；纯 `normal` 负载时不再每日复读同一句感官套话；默认感官词典改为第一人称/中性描写。
+- 修复 `anti_perfection` 在低负载 VPS 上形同死代码的问题，增加每 7 篇一次的自然节奏触发。
+- 修复 `narrative.rs` 世界线第 10 年（150 篇）后永久卡死的问题，支持循环演进新阶段。
+- 修复 `context_builder.rs` 记忆检索 Query 长期写死固定人设长文导致召回雷同的问题，改为按当篇主线伏笔与事件动态检索。
+- 管理后台任务快照 `context_snapshot.rendered_prompt` 保存完整 Writer 用户提示词，便于复盘定位。
+
 ## [2.0.0] - 2026-12-25
 
 ### Major — Rust Core Rewrite

@@ -14,6 +14,23 @@ pub struct ChatMessage {
     pub content: String,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct SamplingOptions {
+    pub temperature: f64,
+    pub frequency_penalty: Option<f64>,
+    pub presence_penalty: Option<f64>,
+}
+
+impl Default for SamplingOptions {
+    fn default() -> Self {
+        Self {
+            temperature: 0.75,
+            frequency_penalty: None,
+            presence_penalty: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmUsage {
     pub prompt_tokens: i64,
@@ -80,6 +97,33 @@ impl LlmAdapter {
         max_tokens: i64,
         disable_thinking: bool,
     ) -> Result<(String, LlmUsage, i64), LlmError> {
+        self.chat_with_options(
+            base_url,
+            api_key,
+            model_id,
+            messages,
+            SamplingOptions {
+                temperature,
+                frequency_penalty: None,
+                presence_penalty: None,
+            },
+            max_tokens,
+            disable_thinking,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn chat_with_options(
+        &self,
+        base_url: &str,
+        api_key: &str,
+        model_id: &str,
+        messages: &[ChatMessage],
+        sampling: SamplingOptions,
+        max_tokens: i64,
+        disable_thinking: bool,
+    ) -> Result<(String, LlmUsage, i64), LlmError> {
         let started = Instant::now();
         if base_url.trim().is_empty() || api_key.trim().is_empty() || model_id.trim().is_empty() {
             if !self.allow_fake_llm {
@@ -104,21 +148,52 @@ impl LlmAdapter {
         let mut payload = json!({
             "model": model_id,
             "messages": messages,
-            "temperature": temperature,
+            "temperature": sampling.temperature,
             "max_tokens": max_tokens,
         });
-        if disable_thinking {
-            // Works on Qwen/GLM/vLLM/OpenAI-compatible providers that support disabling thinking.
-            if let Some(obj) = payload.as_object_mut() {
+        let has_penalties =
+            sampling.frequency_penalty.is_some() || sampling.presence_penalty.is_some();
+        if let Some(obj) = payload.as_object_mut() {
+            if let Some(fp) = sampling.frequency_penalty {
+                obj.insert("frequency_penalty".to_string(), json!(fp));
+            }
+            if let Some(pp) = sampling.presence_penalty {
+                obj.insert("presence_penalty".to_string(), json!(pp));
+            }
+            if disable_thinking {
+                // Works on Qwen/GLM/vLLM/OpenAI-compatible providers that support disabling thinking.
                 obj.insert("enable_thinking".to_string(), json!(false));
                 obj.insert("thinking".to_string(), json!({"type": "disabled"}));
             }
         }
 
         let url = format!("{}/chat/completions", base_url.trim().trim_end_matches('/'));
-        let data = self
-            .request_chat_completion(&url, api_key, &payload)
-            .await?;
+        let data = match self.request_chat_completion(&url, api_key, &payload).await {
+            Ok(d) => d,
+            Err(LlmError::HttpStatus { status, ref body })
+                if has_penalties && matches!(status, 400 | 422) =>
+            {
+                let lower = body.to_ascii_lowercase();
+                if lower.contains("penalty")
+                    || lower.contains("unknown")
+                    || lower.contains("invalid")
+                    || lower.contains("unsupported")
+                {
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.remove("frequency_penalty");
+                        obj.remove("presence_penalty");
+                    }
+                    self.request_chat_completion(&url, api_key, &payload)
+                        .await?
+                } else {
+                    return Err(LlmError::HttpStatus {
+                        status,
+                        body: body.clone(),
+                    });
+                }
+            }
+            Err(e) => return Err(e),
+        };
 
         let choice = data
             .get("choices")

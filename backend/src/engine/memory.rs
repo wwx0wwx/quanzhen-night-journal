@@ -758,6 +758,66 @@ impl MemoryEngine {
         self.create_memory(&input).await
     }
 
+    /// Stores structured plot facts (event, location, object, characters, thread progress) instead of sliced opening/closing text.
+    pub async fn create_from_extracted_fact(
+        &self,
+        post: &Post,
+        persona_id: i64,
+        fact: &crate::engine::story_ledger::ExtractedFact,
+        form_id: &str,
+    ) -> Result<Memory> {
+        let mut parts = vec![
+            format!("《{}》", post.title),
+            format!("事件：{}", fact.what_happened.trim()),
+        ];
+        if !fact.location.trim().is_empty() {
+            parts.push(format!("地点：{}", fact.location.trim()));
+        }
+        if !fact.core_object.trim().is_empty() {
+            parts.push(format!("物件：{}", fact.core_object.trim()));
+        }
+        if !fact.characters.is_empty() {
+            parts.push(format!("人物：{}", fact.characters.join("、")));
+        }
+        if !fact.thread_progress.trim().is_empty() {
+            parts.push(format!("伏笔进展：{}", fact.thread_progress.trim()));
+        }
+        let content = parts.join("\n");
+        let summary: String = format!(
+            "《{}》：{}",
+            post.title,
+            fact.what_happened
+                .trim()
+                .chars()
+                .take(120)
+                .collect::<String>()
+        );
+        let mut tags = vec![
+            "article".to_string(),
+            "fact".to_string(),
+            format!("post:{}", post.id),
+            format!("form:{form_id}"),
+        ];
+        if let Some(tid) = fact.thread_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            tags.push(format!("thread:{tid}"));
+        }
+        let input = MemoryCreateInput {
+            persona_id,
+            level: "L2".to_string(),
+            content,
+            summary,
+            tags,
+            source: "article".to_string(),
+            weight: 1.15,
+            time_range_start: None,
+            time_range_end: None,
+            review_status: "reviewed".to_string(),
+            decay_strategy: "standard".to_string(),
+            is_core: false,
+        };
+        self.create_memory(&input).await
+    }
+
     pub async fn upsert_worldline_memory(
         &self,
         persona_id: i64,

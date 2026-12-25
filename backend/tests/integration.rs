@@ -318,6 +318,90 @@ async fn config_backup_prefix_system_block_cross_field_and_ssrf() {
     assert_eq!(st, StatusCode::BAD_REQUEST);
 }
 
+#[test]
+fn v21_story_ledger_temporal_sensory_and_cliche_qa() {
+    use chrono::TimeZone;
+    use quanzhen_core::engine::persona::PersonaEngine;
+    use quanzhen_core::engine::qa::check_cliches;
+    use quanzhen_core::engine::story_ledger::{
+        temporal_context_for_date, ExtractedFact, StoryLedger,
+    };
+    use quanzhen_core::models::Persona;
+
+    // 1. Temporal solar term + lunar phase
+    let dt = chrono::Utc.with_ymd_and_hms(2026, 12, 25, 3, 0, 0).unwrap();
+    let tc = temporal_context_for_date(dt);
+    assert_eq!(tc.solar_term, "冬至");
+    assert!(!tc.lunar_phase.is_empty());
+
+    // 2. StoryLedger canon + rotation
+    let mut ledger = StoryLedger::seed_quanzhen_canon();
+    let (f1, h1, t1) = ledger.pick_next_turn("seed-a");
+    assert_ne!(f1.id, "dialogue_slice", "must avoid recent form");
+    assert_ne!(f1.id, "idle_crevice", "idle_crevice gated by gap >= 8");
+    assert_ne!(h1.id, "sensory_jolt", "must avoid recent hook");
+    assert!(t1.is_some());
+    let fact = ExtractedFact {
+        what_happened: "老赵查清渡口石碑背面新凿刻痕。".to_string(),
+        location: "青石渡西岸".to_string(),
+        core_object: "半块黑铁腰牌".to_string(),
+        characters: vec!["老赵".to_string()],
+        thread_id: Some("qingshidu_ferry".to_string()),
+        thread_progress: "石碑刻痕指向南岸盐栈".to_string(),
+        motifs: vec!["黑铁腰牌".to_string(), "盐栈".to_string()],
+        ..ExtractedFact::default()
+    };
+    ledger.apply_episode(124, "渡口刻痕", f1.id, h1.id, &fact);
+    assert!(ledger.cooldown_motifs.contains(&"黑铁腰牌".to_string()));
+    assert_eq!(ledger.recent_episodes.last().unwrap().title, "渡口刻痕");
+
+    // 3. Sensory strips `scope:container` and suppresses pure `normal` boilerplate
+    let p = Persona {
+        id: 1,
+        name: "全真".to_string(),
+        description: String::new(),
+        is_active: true,
+        is_default: true,
+        identity_setting: String::new(),
+        worldview_setting: String::new(),
+        language_style: String::new(),
+        taboos: "[]".to_string(),
+        sensory_lexicon: r#"{"normal":"旧模板你仍立在王爷身旁","high_cpu":"体内灵力激荡"}"#
+            .to_string(),
+        structure_preference: "medium".to_string(),
+        expression_intensity: "moderate".to_string(),
+        stability_params: "{}".to_string(),
+        scene_pool: "[]".to_string(),
+        created_at: String::new(),
+        updated_at: String::new(),
+    };
+    assert_eq!(
+        PersonaEngine::translate_sensory(
+            &p,
+            &["normal".to_string(), "scope:container".to_string()]
+        ),
+        ""
+    );
+    let busy = PersonaEngine::translate_sensory(
+        &p,
+        &["high_cpu".to_string(), "scope:container".to_string()],
+    );
+    assert!(busy.contains("灵力激荡") && !busy.contains("scope:"));
+
+    // 4. QA cliché detector blocks AI-slop & leaky opening template, allows crisp prose
+    let bad = "# 试稿\n\n午后的日头从东边青瓦檐角漏下来，灯焰跳了一下，我垂眼没有接话，袖中攥紧，指甲抵进掌心。";
+    let (ok_bad, hits_bad, _) = check_cliches(bad);
+    assert!(!ok_bad, "expected cliché fail, hits={hits_bad:?}");
+
+    let good = "# 渡口铁牌\n\n老赵把半块黑铁腰牌拍在湿木桌上，铁锈沾了他半根指肚。我捡起来翻看背面，三道斜凿纹比官铸浅了一分。";
+    let (ok_good, hits_good, _) = check_cliches(good);
+    assert!(ok_good, "expected clean pass, hits={hits_good:?}");
+
+    // 5. Narrative worldline wraps smoothly past year 10
+    let p_after10 = quanzhen_core::engine::narrative::NarrativePlanner::phase_for_year(10.5);
+    assert_eq!(p_after10.id, "shadow_stable");
+}
+
 #[tokio::test]
 async fn qa_perspective_allows_quoted_dialogue_but_blocks_unquoted_second_person() {
     let dir = TempDir::new().unwrap();

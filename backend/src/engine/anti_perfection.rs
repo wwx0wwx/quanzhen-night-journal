@@ -15,39 +15,54 @@ pub fn should_trigger(
     config: &ConfigStore,
     snapshot: Option<&SensorySnapshot>,
 ) -> bool {
-    let Some(snap) = snapshot else {
-        return false;
-    };
     if !config.get_bool("anti_perfection.enabled", true) {
         return false;
     }
-    let tags: HashSet<String> = json_loads_or::<Vec<String>>(&snap.tags, vec![])
-        .into_iter()
-        .collect();
-    if (tags.contains("memory_critical") && tags.contains("io_spike"))
-        || (tags.contains("memory_critical") && tags.contains("high_cpu"))
-    {
-        return true;
+    if let Some(snap) = snapshot {
+        let tags: HashSet<String> = json_loads_or::<Vec<String>>(&snap.tags, vec![])
+            .into_iter()
+            .collect();
+        if (tags.contains("memory_critical") && tags.contains("io_spike"))
+            || (tags.contains("memory_critical") && tags.contains("high_cpu"))
+        {
+            return true;
+        }
     }
     let Ok(conn) = pool.get() else {
         return false;
     };
-    let mut stmt =
-        match conn.prepare("SELECT tags FROM sensory_snapshots ORDER BY sampled_at DESC LIMIT 3") {
-            Ok(s) => s,
-            Err(_) => return false,
-        };
-    let recent: Vec<String> = stmt
-        .query_map([], |r| r.get::<_, String>(0))
-        .ok()
-        .map(|it| it.filter_map(|r| r.ok()).collect())
-        .unwrap_or_default();
-    recent.len() == 3
-        && recent.iter().all(|t| {
-            json_loads_or::<Vec<String>>(t, vec![])
-                .iter()
-                .any(|x| x == "high_cpu")
-        })
+    if let Ok(mut stmt) =
+        conn.prepare("SELECT tags FROM sensory_snapshots ORDER BY sampled_at DESC LIMIT 3")
+    {
+        let recent: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .ok()
+            .map(|it| it.filter_map(|r| r.ok()).collect())
+            .unwrap_or_default();
+        if recent.len() == 3
+            && recent.iter().all(|t| {
+                json_loads_or::<Vec<String>>(t, vec![])
+                    .iter()
+                    .any(|x| x == "high_cpu")
+            })
+        {
+            return true;
+        }
+    }
+    // Natural rhythm trigger: keep voice alive on quiet VPSes if the last 6 published tasks were all "smooth".
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT anti_perfection FROM generation_tasks WHERE status = 'published' ORDER BY id DESC LIMIT 6",
+    ) {
+        let recent_ap: Vec<i64> = stmt
+            .query_map([], |r| r.get::<_, i64>(0))
+            .ok()
+            .map(|it| it.filter_map(|r| r.ok()).collect())
+            .unwrap_or_default();
+        if recent_ap.len() == 6 && recent_ap.iter().all(|&v| v == 0) {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn modify_params(persona: &Persona) -> AntiPerfectionParams {
