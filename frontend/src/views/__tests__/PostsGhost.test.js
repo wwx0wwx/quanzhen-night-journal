@@ -67,6 +67,7 @@ describe('Posts and Ghost views', () => {
           name: '默认风格',
         },
       ])
+      .mockResolvedValueOnce({ 'hugo.base_url': { value: 'https://eues.net' } })
 
     const wrapper = mount(Posts, {
       global: {
@@ -84,47 +85,49 @@ describe('Posts and Ghost views', () => {
     expect(wrapper.text()).toContain('历史记录推断')
     expect(wrapper.text()).toContain('默认风格')
     expect(wrapper.text()).toContain('立即写一篇')
-    expect(wrapper.text()).toContain('暂停自动写作')
-    expect(wrapper.text()).toContain('恢复自动写作')
     expect(wrapper.find('button[data-tooltip="让系统自动写一篇文章"]').exists()).toBe(true)
     expect(wrapper.findComponent(RouterLinkStub).attributes('data-tooltip')).toBe('手动新建一篇文章草稿')
   })
 
-  it('triggers publish, hibernate and wake actions from posts page header', async () => {
+  it('opens trigger modal and supports batch selection on posts page', async () => {
     api.get.mockImplementation((url) => {
-      if (url === '/posts') return Promise.resolve({ items: [], total: 0 })
-      if (url === '/personas') return Promise.resolve([])
+      if (url === '/posts') {
+        return Promise.resolve({
+          items: [
+            { id: 1, title: '篇一', slug: 'p1', status: 'draft', updated_at: '2026-04-12T04:00:00+00:00' },
+          ],
+          total: 1,
+        })
+      }
+      if (url === '/personas') return Promise.resolve([{ id: 1, name: '全真' }])
+      if (url === '/config') return Promise.resolve({ 'hugo.base_url': { value: 'https://eues.net' } })
       return Promise.resolve([])
     })
-    api.post
-      .mockResolvedValueOnce({ id: 19 })
-      .mockResolvedValueOnce({ hibernating: true })
-      .mockResolvedValueOnce({ ok: true })
+    api.post.mockResolvedValue({ affected: 1 })
 
     const wrapper = mount(Posts, {
       global: {
         stubs: {
           RouterLink: RouterLinkStub,
+          Teleport: true,
         },
       },
     })
 
     await flushPromises()
 
-    const buttons = wrapper.findAll('button')
-    await buttons.find((button) => button.text().includes('立即写一篇')).trigger('click')
+    await wrapper.find('button[data-tooltip="让系统自动写一篇文章"]').trigger('click')
     await flushPromises()
-    await buttons.find((button) => button.text().includes('暂停自动写作')).trigger('click')
-    await flushPromises()
-    await buttons.find((button) => button.text().includes('恢复自动写作')).trigger('click')
-    await flushPromises()
+    expect(wrapper.text()).toContain('发起一次夜记写作')
 
-    expect(api.post).toHaveBeenNthCalledWith(1, '/tasks/trigger', {
-      trigger_source: 'manual',
-      semantic_hint: '请开始今晚的写作',
-    })
-    expect(api.post).toHaveBeenNthCalledWith(2, '/cost/hibernate')
-    expect(api.post).toHaveBeenNthCalledWith(3, '/cost/wake-up')
+    const checkbox = wrapper.find('input[type="checkbox"]')
+    await checkbox.setValue(true)
+    await flushPromises()
+    expect(wrapper.text()).toContain('已选 1 篇')
+    const batchBtn = wrapper.findAll('button').find((b) => b.text().includes('批量归档'))
+    await batchBtn.trigger('click')
+    await flushPromises()
+    expect(api.post).toHaveBeenCalledWith('/posts/batch', { ids: [1], action: 'archive' })
   })
 
   it('renders ghost empty export state', async () => {

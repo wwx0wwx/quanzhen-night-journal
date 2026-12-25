@@ -16,7 +16,7 @@ use std::time::Duration;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-pub const GHOST_VERSION: &str = "2.0";
+pub const GHOST_VERSION: &str = "3.0";
 pub const MAX_ZIP_SIZE: usize = 256 * 1024 * 1024;
 pub const MAX_UNCOMPRESSED_SIZE: u64 = (MAX_ZIP_SIZE as u64) * 4;
 
@@ -101,11 +101,105 @@ impl GhostManager {
             .filter_map(|r| r.ok())
             .collect();
 
+        let world_outposts: Vec<Value> = conn
+            .prepare(
+                "SELECT node_id, raw_name, country, node_group, circuit, codename, keeper_note,
+                        status, first_seen_at, last_seen_at, last_online_at, last_uptime_secs,
+                        last_expires_in, miss_count, last_event_at
+                 FROM world_outposts",
+            )?
+            .query_map([], |r| {
+                Ok(json!({
+                    "node_id": r.get::<_, i64>(0)?,
+                    "raw_name": r.get::<_, String>(1)?,
+                    "country": r.get::<_, String>(2)?,
+                    "node_group": r.get::<_, String>(3)?,
+                    "circuit": r.get::<_, String>(4)?,
+                    "codename": r.get::<_, String>(5)?,
+                    "keeper_note": r.get::<_, String>(6)?,
+                    "status": r.get::<_, String>(7)?,
+                    "first_seen_at": r.get::<_, String>(8)?,
+                    "last_seen_at": r.get::<_, String>(9)?,
+                    "last_online_at": r.get::<_, Option<String>>(10)?,
+                    "last_uptime_secs": r.get::<_, i64>(11)?,
+                    "last_expires_in": r.get::<_, Option<i64>>(12)?,
+                    "miss_count": r.get::<_, i64>(13)?,
+                    "last_event_at": r.get::<_, Option<String>>(14)?,
+                }))
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+        let world_events: Vec<Value> = conn
+            .prepare(
+                "SELECT id, source, event_kind, circuit, outpost_node_id, codename, wuxia_signal,
+                        severity, consumed_post_id, created_at
+                 FROM world_events",
+            )?
+            .query_map([], |r| {
+                Ok(json!({
+                    "id": r.get::<_, i64>(0)?,
+                    "source": r.get::<_, String>(1)?,
+                    "event_kind": r.get::<_, String>(2)?,
+                    "circuit": r.get::<_, String>(3)?,
+                    "outpost_node_id": r.get::<_, Option<i64>>(4)?,
+                    "codename": r.get::<_, String>(5)?,
+                    "wuxia_signal": r.get::<_, String>(6)?,
+                    "severity": r.get::<_, i64>(7)?,
+                    "consumed_post_id": r.get::<_, Option<i64>>(8)?,
+                    "created_at": r.get::<_, String>(9)?,
+                }))
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+        let memory_facts: Vec<Value> = conn
+            .prepare(
+                "SELECT id, persona_id, source_post_id, source_post_title, subject, claim, status,
+                        superseded_by_post, superseded_note, marginalia_written, created_at, superseded_at
+                 FROM memory_facts",
+            )?
+            .query_map([], |r| {
+                Ok(json!({
+                    "id": r.get::<_, i64>(0)?,
+                    "persona_id": r.get::<_, i64>(1)?,
+                    "source_post_id": r.get::<_, i64>(2)?,
+                    "source_post_title": r.get::<_, String>(3)?,
+                    "subject": r.get::<_, String>(4)?,
+                    "claim": r.get::<_, String>(5)?,
+                    "status": r.get::<_, String>(6)?,
+                    "superseded_by_post": r.get::<_, Option<i64>>(7)?,
+                    "superseded_note": r.get::<_, Option<String>>(8)?,
+                    "marginalia_written": r.get::<_, i64>(9)?,
+                    "created_at": r.get::<_, String>(10)?,
+                    "superseded_at": r.get::<_, Option<String>>(11)?,
+                }))
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+        let post_marginalia: Vec<Value> = conn
+            .prepare(
+                "SELECT id, target_post_id, from_post_id, from_post_title, inscribed_date, note, created_at
+                 FROM post_marginalia",
+            )?
+            .query_map([], |r| {
+                Ok(json!({
+                    "id": r.get::<_, i64>(0)?,
+                    "target_post_id": r.get::<_, i64>(1)?,
+                    "from_post_id": r.get::<_, i64>(2)?,
+                    "from_post_title": r.get::<_, String>(3)?,
+                    "inscribed_date": r.get::<_, String>(4)?,
+                    "note": r.get::<_, String>(5)?,
+                    "created_at": r.get::<_, String>(6)?,
+                }))
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+
         let mut cfg = self.config.as_public_dict(None)?;
         if include_api_keys {
             for key in [
                 "llm.api_key",
                 "embedding.api_key",
+                "world.dm_api_key",
                 "webhook.auth_token",
                 "notify.bearer_token",
             ] {
@@ -133,6 +227,10 @@ impl GhostManager {
                 "posts": posts.len(),
                 "memory_vectors": mem_vecs.len(),
                 "post_vectors": post_vecs.len(),
+                "world_outposts": world_outposts.len(),
+                "world_events": world_events.len(),
+                "memory_facts": memory_facts.len(),
+                "post_marginalia": post_marginalia.len(),
             },
         });
 
@@ -147,6 +245,10 @@ impl GhostManager {
             ("memory_vectors.json", Value::Array(mem_vecs)),
             ("post_vectors.json", Value::Array(post_vecs)),
             ("posts_meta.json", Value::Array(posts)),
+            ("world_outposts.json", Value::Array(world_outposts)),
+            ("world_events.json", Value::Array(world_events)),
+            ("memory_facts.json", Value::Array(memory_facts)),
+            ("post_marginalia.json", Value::Array(post_marginalia)),
             ("config.json", serde_json::to_value(cfg)?),
             ("health.json", json!({"generated_at": utcnow_iso()})),
         ] {
@@ -214,6 +316,14 @@ impl GhostManager {
             read_zip_json(&mut archive, "memory_vectors.json").unwrap_or_default();
         let post_vecs: Vec<Value> =
             read_zip_json(&mut archive, "post_vectors.json").unwrap_or_default();
+        let world_outposts: Vec<Value> =
+            read_zip_json(&mut archive, "world_outposts.json").unwrap_or_default();
+        let world_events: Vec<Value> =
+            read_zip_json(&mut archive, "world_events.json").unwrap_or_default();
+        let memory_facts: Vec<Value> =
+            read_zip_json(&mut archive, "memory_facts.json").unwrap_or_default();
+        let post_marginalia: Vec<Value> =
+            read_zip_json(&mut archive, "post_marginalia.json").unwrap_or_default();
 
         let conn = self.pool.get()?;
         let mut persona_map: HashMap<i64, i64> = HashMap::new();
@@ -382,6 +492,139 @@ impl GhostManager {
                         );
                     }
                 }
+            }
+        }
+
+        // Backwards-compatible v3.0 world tables import.
+        for op in &world_outposts {
+            if let Some(nid) = op.get("node_id").and_then(Value::as_i64) {
+                let _ = conn.execute(
+                    "INSERT OR REPLACE INTO world_outposts (
+                        node_id, raw_name, country, node_group, circuit, codename, keeper_note,
+                        status, first_seen_at, last_seen_at, last_online_at, last_uptime_secs,
+                        last_expires_in, miss_count, last_event_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                    params![
+                        nid,
+                        op.get("raw_name").and_then(Value::as_str).unwrap_or(""),
+                        op.get("country").and_then(Value::as_str).unwrap_or(""),
+                        op.get("node_group")
+                            .and_then(Value::as_str)
+                            .unwrap_or("OUT"),
+                        op.get("circuit").and_then(Value::as_str).unwrap_or(""),
+                        op.get("codename").and_then(Value::as_str).unwrap_or(""),
+                        op.get("keeper_note").and_then(Value::as_str).unwrap_or(""),
+                        op.get("status").and_then(Value::as_str).unwrap_or("online"),
+                        op.get("first_seen_at")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&now),
+                        op.get("last_seen_at")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&now),
+                        op.get("last_online_at").and_then(Value::as_str),
+                        op.get("last_uptime_secs")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0),
+                        op.get("last_expires_in").and_then(Value::as_i64),
+                        op.get("miss_count").and_then(Value::as_i64).unwrap_or(0),
+                        op.get("last_event_at").and_then(Value::as_str),
+                    ],
+                );
+            }
+        }
+        for ev in &world_events {
+            let consumed = ev
+                .get("consumed_post_id")
+                .and_then(Value::as_i64)
+                .and_then(|s| post_map.get(&s).copied());
+            let _ = conn.execute(
+                "INSERT INTO world_events (
+                    source, event_kind, circuit, outpost_node_id, codename, wuxia_signal,
+                    severity, consumed_post_id, created_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    ev.get("source")
+                        .and_then(Value::as_str)
+                        .unwrap_or("outpost"),
+                    ev.get("event_kind").and_then(Value::as_str).unwrap_or(""),
+                    ev.get("circuit").and_then(Value::as_str).unwrap_or(""),
+                    ev.get("outpost_node_id").and_then(Value::as_i64),
+                    ev.get("codename").and_then(Value::as_str).unwrap_or(""),
+                    ev.get("wuxia_signal").and_then(Value::as_str).unwrap_or(""),
+                    ev.get("severity").and_then(Value::as_i64).unwrap_or(1),
+                    consumed,
+                    ev.get("created_at").and_then(Value::as_str).unwrap_or(&now),
+                ],
+            );
+        }
+        for f in &memory_facts {
+            let pid = f
+                .get("persona_id")
+                .and_then(Value::as_i64)
+                .and_then(|s| persona_map.get(&s).copied())
+                .unwrap_or(1);
+            let src_post = f
+                .get("source_post_id")
+                .and_then(Value::as_i64)
+                .and_then(|s| post_map.get(&s).copied())
+                .or_else(|| f.get("source_post_id").and_then(Value::as_i64))
+                .unwrap_or(0);
+            let sup_post = f
+                .get("superseded_by_post")
+                .and_then(Value::as_i64)
+                .and_then(|s| post_map.get(&s).copied());
+            let _ = conn.execute(
+                "INSERT INTO memory_facts (
+                    persona_id, source_post_id, source_post_title, subject, claim, status,
+                    superseded_by_post, superseded_note, marginalia_written, created_at, superseded_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    pid,
+                    src_post,
+                    f.get("source_post_title").and_then(Value::as_str).unwrap_or(""),
+                    f.get("subject").and_then(Value::as_str).unwrap_or(""),
+                    f.get("claim").and_then(Value::as_str).unwrap_or(""),
+                    f.get("status").and_then(Value::as_str).unwrap_or("active"),
+                    sup_post,
+                    f.get("superseded_note").and_then(Value::as_str),
+                    f.get("marginalia_written").and_then(Value::as_i64).unwrap_or(0),
+                    f.get("created_at").and_then(Value::as_str).unwrap_or(&now),
+                    f.get("superseded_at").and_then(Value::as_str),
+                ],
+            );
+        }
+        for m in &post_marginalia {
+            let target_pid = m
+                .get("target_post_id")
+                .and_then(Value::as_i64)
+                .and_then(|s| post_map.get(&s).copied())
+                .or_else(|| m.get("target_post_id").and_then(Value::as_i64))
+                .unwrap_or(0);
+            let from_pid = m
+                .get("from_post_id")
+                .and_then(Value::as_i64)
+                .and_then(|s| {
+                    if s == 0 {
+                        Some(0)
+                    } else {
+                        post_map.get(&s).copied()
+                    }
+                })
+                .unwrap_or(0);
+            if target_pid > 0 {
+                let _ = conn.execute(
+                    "INSERT INTO post_marginalia (
+                        target_post_id, from_post_id, from_post_title, inscribed_date, note, created_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        target_pid,
+                        from_pid,
+                        m.get("from_post_title").and_then(Value::as_str).unwrap_or(""),
+                        m.get("inscribed_date").and_then(Value::as_str).unwrap_or(""),
+                        m.get("note").and_then(Value::as_str).unwrap_or(""),
+                        m.get("created_at").and_then(Value::as_str).unwrap_or(&now),
+                    ],
+                );
             }
         }
         drop(conn);

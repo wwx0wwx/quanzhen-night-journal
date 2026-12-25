@@ -64,9 +64,9 @@
 
     <AppError
       v-else-if="loadError"
-      title="发文任务加载失败"
+      :title="t('tasks.loadError')"
       :message="loadError"
-      action-label="重试"
+      :action-label="t('common.retry')"
       @retry="load"
     />
 
@@ -113,12 +113,9 @@
                 }}</span>
               </div>
 
-              <div
-                class="stack"
-                style="gap: 4px"
-              >
+              <div class="stack gap-xs">
                 <div class="task-card-kicker">
-                  任务 #{{ task.id }}
+                  {{ t('dashboard.taskN', { id: task.id }) }}
                 </div>
                 <div class="muted">
                   {{ getStatusDescription('task', task.status) }}
@@ -127,7 +124,7 @@
 
               <dl class="meta-grid">
                 <div>
-                  <dt>来源</dt>
+                  <dt>{{ t('taskDetail.source') }}</dt>
                   <dd>{{ task.trigger_source || '-' }}</dd>
                 </div>
                 <div>
@@ -135,7 +132,7 @@
                   <dd>{{ task.persona_id ? `#${task.persona_id}` : '-' }}</dd>
                 </div>
                 <div>
-                  <dt>文章</dt>
+                  <dt>{{ t('taskDetail.post') }}</dt>
                   <dd>
                     <RouterLink
                       v-if="task.post_id"
@@ -147,15 +144,15 @@
                   </dd>
                 </div>
                 <div>
-                  <dt>开始</dt>
+                  <dt>{{ t('tasks.started') }}</dt>
                   <dd>{{ formatDateTimeWithRelative(task.started_at) }}</dd>
                 </div>
                 <div>
-                  <dt>结束</dt>
+                  <dt>{{ t('tasks.finished') }}</dt>
                   <dd>{{ formatDateTimeWithRelative(task.finished_at) }}</dd>
                 </div>
                 <div>
-                  <dt>排队</dt>
+                  <dt>{{ t('tasks.queueWait') }}</dt>
                   <dd>{{ formatDurationMs(task.queue_wait_ms) }}</dd>
                 </div>
               </dl>
@@ -170,20 +167,20 @@
 
             <div class="button-row task-card-actions">
               <div class="task-card-actions-label">
-                操作
+                {{ t('common.actions') }}
               </div>
               <RouterLink
                 class="btn ghost btn-small"
                 :to="`/admin/tasks/${task.id}`"
               >
-                查看详情
+                {{ t('tasks.viewDetail') }}
               </RouterLink>
               <RouterLink
                 v-if="task.post_id"
                 class="btn ghost btn-small"
                 :to="`/admin/posts/${task.post_id}`"
               >
-                查看文章
+                {{ t('tasks.viewPost') }}
               </RouterLink>
             </div>
           </div>
@@ -192,7 +189,7 @@
 
       <div class="panel panel-pad split">
         <div class="muted">
-          第 {{ page }} / {{ totalPages }} 页，共 {{ total }} 条
+          {{ t('tasks.pageMeta', { total, page, totalPages }) }}
         </div>
         <div class="button-row">
           <button
@@ -200,14 +197,14 @@
             :disabled="page <= 1 || isLoading"
             @click="changePage(page - 1)"
           >
-            上一页
+            {{ t('common.prevPage') }}
           </button>
           <button
             class="btn ghost btn-small"
             :disabled="page >= totalPages || isLoading"
             @click="changePage(page + 1)"
           >
-            下一页
+            {{ t('common.nextPage') }}
           </button>
         </div>
       </div>
@@ -245,6 +242,8 @@ const TASK_STATUS_OPTIONS = [
   'aborted',
   'draft_saved',
 ]
+import { usePolling } from '../composables/usePolling'
+
 const TERMINAL_STATES = ['published', 'failed', 'circuit_open', 'aborted', 'draft_saved']
 
 function showPublishDecision(task) {
@@ -263,6 +262,9 @@ const isLoading = ref(true)
 const loadError = ref('')
 
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
+const hasActiveTask = computed(() =>
+  tasks.value.some((item) => item?.status && !TERMINAL_STATES.includes(item.status)),
+)
 
 function resetFilters() {
   status.value = ''
@@ -270,8 +272,10 @@ function resetFilters() {
   load()
 }
 
-async function load() {
-  isLoading.value = true
+const polling = usePolling(() => load(false), 4000)
+
+async function load(showLoading = true) {
+  if (showLoading) isLoading.value = true
   loadError.value = ''
   try {
     const data = await unwrap(
@@ -285,10 +289,12 @@ async function load() {
     )
     tasks.value = data.items || []
     total.value = data.total || 0
+    if (hasActiveTask.value) polling.start()
+    else polling.stop()
   } catch (error) {
-    loadError.value = describeError(error, '加载发文任务失败，请稍后重试。')
+    loadError.value = describeError(error, t('tasks.loadFailed'))
   } finally {
-    isLoading.value = false
+    if (showLoading) isLoading.value = false
   }
 }
 
@@ -298,7 +304,7 @@ function changePage(nextPage) {
   load()
 }
 
-onMounted(load)
+onMounted(() => load(true))
 </script>
 
 <style scoped>

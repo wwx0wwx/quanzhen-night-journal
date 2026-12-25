@@ -39,10 +39,7 @@
               {{ t('settings.modeAll') }}
             </button>
           </div>
-          <label
-            class="field"
-            style="min-width:200px"
-          >
+          <label class="field min-w-200">
             <span>{{ t('settings.searchFields') }}</span>
             <input
               v-model.trim="fieldQuery"
@@ -169,113 +166,24 @@
           </div>
         </div>
 
-        <div class="panel panel-pad stack">
-          <div class="settings-section-head">
-            <div>
-              <h2>{{ t('twofa.settingsTitle') }}</h2>
-              <p class="muted">
-                {{ t('twofa.settingsDesc') }}
-              </p>
-            </div>
-            <span
-              class="tag"
-              :class="twofaStatus.enabled ? 'tag-success' : 'tag-warning'"
-            >
-              {{ twofaStatus.enabled ? t('common.enabled') : t('common.disabled') }}
-            </span>
-          </div>
+        <SecurityCard />
 
-          <div
-            v-if="twofaSetup"
-            class="stack"
+        <div
+          class="tabs-bar"
+          role="tablist"
+        >
+          <button
+            v-for="tab in categoryTabs"
+            :key="tab.id"
+            class="btn ghost btn-small"
+            :class="{ active: activeTab === tab.id }"
+            type="button"
+            role="tab"
+            :aria-selected="activeTab === tab.id"
+            @click="activeTab = tab.id"
           >
-            <div class="status-banner info">
-              {{ t('twofa.setupInstruction') }}
-            </div>
-            <label class="field">
-              <span>{{ t('twofa.manualSecret') }}</span>
-              <input
-                :value="twofaSetup.secret"
-                readonly
-              >
-            </label>
-            <label class="field">
-              <span>{{ t('twofa.confirmCode') }}</span>
-              <input
-                v-model.trim="twofaConfirmCode"
-                inputmode="numeric"
-                :placeholder="t('twofa.codePlaceholder')"
-              >
-            </label>
-            <div class="recovery-code-grid">
-              <code
-                v-for="code in twofaSetup.recovery_codes"
-                :key="code"
-              >{{ code }}</code>
-            </div>
-            <div class="button-row">
-              <button
-                class="btn primary"
-                type="button"
-                :disabled="isTwofaBusy"
-                @click="confirmTwofa"
-              >
-                {{ t('twofa.confirmEnable') }}
-              </button>
-              <button
-                class="btn ghost"
-                type="button"
-                :disabled="isTwofaBusy"
-                @click="twofaSetup = null"
-              >
-                {{ t('common.cancel') }}
-              </button>
-            </div>
-          </div>
-
-          <div
-            v-else-if="twofaStatus.enabled"
-            class="stack"
-          >
-            <label class="field">
-              <span>{{ t('twofa.currentPassword') }}</span>
-              <input
-                v-model="twofaDisable.password"
-                type="password"
-                autocomplete="current-password"
-              >
-            </label>
-            <label class="field">
-              <span>{{ t('twofa.code') }}</span>
-              <input
-                v-model.trim="twofaDisable.code"
-                inputmode="numeric"
-                :placeholder="t('twofa.codePlaceholder')"
-              >
-            </label>
-            <button
-              class="btn ghost"
-              type="button"
-              :disabled="isTwofaBusy"
-              @click="disableTwofa"
-            >
-              {{ t('twofa.disable') }}
-            </button>
-          </div>
-
-          <div
-            v-else
-            class="button-row"
-          >
-            <button
-              class="btn primary"
-              type="button"
-              :disabled="isTwofaBusy"
-              @click="startTwofaSetup"
-            >
-              {{ t('twofa.enable') }}
-            </button>
-          </div>
+            {{ tab.label }}
+          </button>
         </div>
 
         <SettingsSection
@@ -316,6 +224,31 @@
             </button>
           </template>
         </SettingsSection>
+
+        <div
+          v-if="isDirty"
+          class="sticky-save-bar"
+        >
+          <span>{{ t('settings.dirtyCount', { n: changedCount }) }}</span>
+          <div class="button-row">
+            <button
+              class="btn ghost btn-small"
+              type="button"
+              :disabled="isSaving"
+              @click="revertChanges"
+            >
+              {{ t('settings.revert') }}
+            </button>
+            <button
+              class="btn primary btn-small"
+              type="button"
+              :disabled="isBusy"
+              @click="save"
+            >
+              {{ isSaving ? t('settings.saving') : t('settings.save') }}
+            </button>
+          </div>
+        </div>
       </template>
     </template>
   </section>
@@ -330,7 +263,9 @@ import { api, unwrap } from '../api'
 import AppEmpty from '../components/AppEmpty.vue'
 import AppError from '../components/AppError.vue'
 import AppLoading from '../components/AppLoading.vue'
+import SecurityCard from '../components/settings/SecurityCard.vue'
 import SettingsSection from '../components/settings/SettingsSection.vue'
+import { confirmAction } from '../composables/useConfirm'
 import { settingFields, settingsSections } from '../config/settingsSchema'
 import { translateField } from '../utils/i18nField'
 import { useToastStore } from '../stores/toast'
@@ -341,13 +276,33 @@ const { t } = useI18n()
 const toast = useToastStore()
 const simpleMode = ref(true)
 const fieldQuery = ref('')
+const activeTab = ref('all')
 
 const BASIC_SECTION_IDS = new Set(['site', 'panel', 'llm', 'embedding', 'world', 'schedule', 'backup', 'quality'])
 
+const TAB_GROUPS = {
+  site: new Set(['site', 'panel', 'hugo', 'backup']),
+  models: new Set(['llm', 'embedding', 'world']),
+  quality: new Set(['schedule', 'budget', 'qa', 'quality', 'anti_perfection', 'sensory']),
+  notify: new Set(['webhook', 'notify']),
+}
+
+const categoryTabs = computed(() => [
+  { id: 'all', label: t('settings.tabAll') },
+  { id: 'site', label: t('settings.tabSite') },
+  { id: 'models', label: t('settings.tabModels') },
+  { id: 'quality', label: t('settings.tabQuality') },
+  { id: 'notify', label: t('settings.tabNotify') },
+])
+
 const translatedSections = computed(() => {
   const q = fieldQuery.value.trim().toLowerCase()
+  const tabSet = activeTab.value !== 'all' ? TAB_GROUPS[activeTab.value] : null
   return settingsSections
-    .filter((section) => (simpleMode.value ? BASIC_SECTION_IDS.has(section.id) : true))
+    .filter((section) => {
+      if (tabSet) return tabSet.has(section.id)
+      return simpleMode.value ? BASIC_SECTION_IDS.has(section.id) : true
+    })
     .map((section) => {
       const base = `settingsSchema.sections.${section.id}`
       const titleKey = `${base}.title`
@@ -382,19 +337,15 @@ const saveSuccess = ref('')
 const isTestingLLM = ref(false)
 const isTestingEmbedding = ref(false)
 const isTestingDM = ref(false)
-const isTwofaBusy = ref(false)
 const testError = ref('')
 const testSuccess = ref('')
-const twofaStatus = reactive({ enabled: false, confirmed: false })
-const twofaSetup = ref(null)
-const twofaConfirmCode = ref('')
-const twofaDisable = reactive({ password: '', code: '' })
 const initialSnapshot = ref('{}')
 const hasLoaded = ref(false)
 
+const changedCount = computed(() => (hasLoaded.value ? buildItems().length : 0))
 const isDirty = computed(() => hasLoaded.value && createSnapshot() !== initialSnapshot.value)
 const isBusy = computed(
-  () => isSaving.value || isTestingLLM.value || isTestingEmbedding.value || isTestingDM.value || isTwofaBusy.value,
+  () => isSaving.value || isTestingLLM.value || isTestingEmbedding.value || isTestingDM.value,
 )
 const llmReady = computed(() => hasValue('llm.base_url') && hasValue('llm.model_id') && hasSecretValue('llm.api_key'))
 const embeddingReady = computed(
@@ -547,13 +498,21 @@ function updateField(key, value) {
   saveSuccess.value = ''
 }
 
+function revertChanges() {
+  const initial = JSON.parse(initialSnapshot.value || '{}')
+  for (const field of settingFields) {
+    formValues[field.key] = normalizeValue(field, initial[field.key])
+  }
+  saveError.value = ''
+  saveSuccess.value = ''
+}
+
 async function load() {
   isLoading.value = true
   loadError.value = ''
 
   try {
     const configData = await unwrap(api.get('/config'))
-    const securityData = await unwrap(api.get('/auth/2fa/status'))
 
     for (const field of settingFields) {
       formValues[field.key] = normalizeValue(field, configData[field.key]?.value)
@@ -564,62 +523,11 @@ async function load() {
     }
 
     initialSnapshot.value = createSnapshot()
-    Object.assign(twofaStatus, securityData)
     hasLoaded.value = true
   } catch (error) {
-    loadError.value = describeError(error, '加载系统设置失败，请稍后重试。')
+    loadError.value = describeError(error, t('settings.loadFailed'))
   } finally {
     isLoading.value = false
-  }
-}
-
-async function reloadTwofaStatus() {
-  Object.assign(twofaStatus, await unwrap(api.get('/auth/2fa/status')))
-}
-
-async function startTwofaSetup() {
-  if (isTwofaBusy.value) return
-  isTwofaBusy.value = true
-  try {
-    twofaSetup.value = await unwrap(api.post('/auth/2fa/setup'))
-    twofaConfirmCode.value = ''
-    toast.success(t('twofa.setupStarted'))
-  } catch (error) {
-    saveError.value = describeError(error, t('twofa.setupFailed'))
-  } finally {
-    isTwofaBusy.value = false
-  }
-}
-
-async function confirmTwofa() {
-  if (isTwofaBusy.value) return
-  isTwofaBusy.value = true
-  try {
-    await unwrap(api.post('/auth/2fa/confirm', { code: twofaConfirmCode.value }))
-    twofaSetup.value = null
-    twofaConfirmCode.value = ''
-    await reloadTwofaStatus()
-    toast.success(t('twofa.enabledToast'))
-  } catch (error) {
-    saveError.value = describeError(error, t('twofa.confirmFailed'))
-  } finally {
-    isTwofaBusy.value = false
-  }
-}
-
-async function disableTwofa() {
-  if (isTwofaBusy.value) return
-  isTwofaBusy.value = true
-  try {
-    await unwrap(api.post('/auth/2fa/disable', { password: twofaDisable.password, code: twofaDisable.code }))
-    twofaDisable.password = ''
-    twofaDisable.code = ''
-    await reloadTwofaStatus()
-    toast.success(t('twofa.disabledToast'))
-  } catch (error) {
-    saveError.value = describeError(error, t('twofa.disableFailed'))
-  } finally {
-    isTwofaBusy.value = false
   }
 }
 
@@ -634,16 +542,16 @@ async function save() {
     const items = buildItems()
     if (!items.length) {
       initialSnapshot.value = createSnapshot()
-      saveSuccess.value = '没有需要保存的修改。'
+      saveSuccess.value = t('settings.noChanges')
       return
     }
     const result = await unwrap(api.put('/config', { items }))
     initialSnapshot.value = createSnapshot()
     broadcastPanelConfig()
     toast.success(t('toast.saved'))
-    saveSuccess.value = result.site_runtime?.reason || '配置已保存。'
+    saveSuccess.value = result.site_runtime?.reason || t('settings.savedFallback')
   } catch (error) {
-    saveError.value = describeError(error, '保存配置失败，请检查填写内容后重试。')
+    saveError.value = describeError(error, t('settings.saveFailed'))
   } finally {
     isSaving.value = false
   }
@@ -658,9 +566,9 @@ async function testLLM() {
   isTestingLLM.value = true
   try {
     const data = await unwrap(api.post('/config/test-llm', buildProviderPayload('llm')))
-    testSuccess.value = `大脑接入测试通过：${data.reply}`
+    testSuccess.value = t('settings.llmTestPass', { reply: data.reply || 'ok' })
   } catch (error) {
-    testError.value = describeError(error, '大脑接入测试失败，请检查接口地址、密钥和模型名称。')
+    testError.value = describeError(error, t('settings.llmTestFail'))
   } finally {
     isTestingLLM.value = false
   }
@@ -675,9 +583,9 @@ async function testEmbedding() {
   isTestingEmbedding.value = true
   try {
     const data = await unwrap(api.post('/config/test-embedding', buildProviderPayload('embedding')))
-    testSuccess.value = `记忆检索测试通过：维度 ${data.dimensions}`
+    testSuccess.value = t('settings.embedTestPass', { dim: data.dimensions })
   } catch (error) {
-    testError.value = describeError(error, '记忆检索测试失败，请检查接口地址、密钥和模型名称。')
+    testError.value = describeError(error, t('settings.embedTestFail'))
   } finally {
     isTestingEmbedding.value = false
   }
@@ -715,9 +623,13 @@ onMounted(async () => {
   await load()
 })
 
-onBeforeRouteLeave(() => {
+onBeforeRouteLeave(async () => {
   if (isDirty.value) {
-    return window.confirm('有未保存的修改，确定要离开吗？')
+    return confirmAction({
+      title: t('common.unsavedTitle'),
+      message: t('common.unsavedLeave'),
+      danger: true,
+    })
   }
 })
 </script>
@@ -725,18 +637,5 @@ onBeforeRouteLeave(() => {
 <style scoped>
 .settings-summary-card {
   background: var(--panel);
-}
-
-.recovery-code-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: 8px;
-}
-
-.recovery-code-grid code {
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--panel-soft);
 }
 </style>

@@ -2,6 +2,34 @@
 
 本文件记录全真夜记各版本的主要变更。
 
+## [3.1.0] - 2026-12-25
+
+### Changed — Comprehensive Admin Console Overhaul & Anti-Rot Architecture
+- **模块化重构与反腐化守卫**：
+  - 删除零引用死代码 `frontend/src/stores/config.ts`；新增语义化 CSS 工具与组件样式（消除核心视图内联样式）；
+  - 新增 `<script setup lang="ts">` 模块化共享组件：`ActivityHeatmap.vue`、`QrCodeSvg.vue`（离线 SVG TOTP 二维码，零外链）、`TriggerWriteModal.vue`、`TaskReviewPanel.vue`、`SecurityCard.vue`、`WorldBibleCard.vue`、`WorldOutpostsCard.vue`、`WorldLedgerCard.vue` 与 `composables/usePolling.ts`；
+  - 将 `World.vue` 拆分为轻量编排视图；
+  - **彻底消除全部 `window.confirm()` / `window.alert()`**：统一迁移至异步 `confirmAction` 模态对话框；
+  - **100% 双语 i18n 键名对齐**：清理 `zh-CN.ts` 11 个冗余错位死键、补齐 `en.ts` 的 `setup.*` 以及全部 179 个缺失键，并新增 **`AntiRotGuards.test.ts`** 持续守卫 `zh-CN`/`en` 零差异、零原生弹窗、零复活死 store；
+  - 为 ESLint 配置 `@typescript-eslint/parser`，支持 Vue `<script setup lang="ts">` 零警告静态检查。
+- **管理后台全页面体验升级**：
+  - **首页（`Dashboard.vue`）**：新增近 30 日写作热力条（`activity_30d`）、一键休眠/唤醒按钮，点击「立即写一篇」弹出 `TriggerWriteModal`（支持选角色与留引子）；
+  - **文章列表（`Posts.vue`）**：收敛顶部单一主按钮、移除重复的休眠/唤醒按钮，已发布文章支持「查看原文 ↗」直达前台，新增多选复选框与批量归档/删除操作条（`POST /api/posts/batch`）；
+  - **文章编辑（`PostEdit.vue`）**：支持编辑 `tags` / `series`（所属卷宗）、只读展示「纸背补记」、正文实时字数统计、快捷 Markdown 工具栏（引用/加粗/分隔线）与 `Ctrl/Cmd+S` 保存；
+  - **任务与详情（`Tasks.vue` / `TaskDetail.vue`）**：非终态任务自动页面可见性感知轮询（`usePolling`），详情页内嵌可视化 `TaskReviewPanel`（DM 暗簿指令、候选角度、质检与审稿四维评分、实际 Prompt 折叠查看）；
+  - **系统设置（`Settings.vue`）**：挂载 `SecurityCard`（修改管理员密码 + 离线 SVG 二维码 2FA），新增分类快捷标签页与底部悬浮未保存变更条（含变更项计数与一键还原）；
+  - **世界引擎控制台（`World.vue`）**：支持全量 138 处暗桩检索/按道口与状态筛选/可选展示原始节点映射、撤回未消费投石、随身物匣增删、伏笔线结案/重开、手工镌刻纸背补记、待印证旧断确认/归档与休整天数设定；
+  - **全局外壳（`App.vue` / `AppSidebar.vue`）**：侧边栏新增实时运行状态点（正常/休眠）、前台博客外链与版本号角标；检测服务端版本更新时弹出轻量化刷新横幅。
+
+### Added — Backend APIs, Audit Catalog & Ghost 3.0
+- **`GET /api/health/ping`**：返回crate当前版本号（`version`），支撑前端版本更新提示。
+- **`GET /api/dashboard`**：新增连续 30 日 `activity_30d`（`date`/`posts`/`chars`）与 `is_hibernating` 状态。
+- **`GET /api/posts/{id}` & `POST /api/posts/batch`**：详情返回 `marginalia` 数组；批量接口支持归档/删除（单次上限 50 篇，自动下线已发布静态文件并记审计）。
+- **世界引擎写操作接口（`api/world.rs`）**：新增 `GET /api/world/outposts`、`DELETE /api/world/events/{event_id}`、`POST /api/world/inventory`、`PUT /api/world/threads/{thread_id}`、`POST /api/world/marginalia`、`PUT /api/world/facts/{fact_id}`、`POST /api/world/rest`。
+- **审计目录补齐（`utils.rs`）**：新增 10 条 v3.0/v3.1 事件中文映射标签（`world.*`、`narrative.story_rest`、`post.batch`）。
+- **Ghost 3.0 迁移格式（`ghost.rs`）**：升级 `GHOST_VERSION = "3.0"`，完整导出并向后兼容导入 `world_outposts.json`、`world_events.json`、`memory_facts.json`、`post_marginalia.json`（含 `persona_id` / `post_id` 自动重映射）及 `world.dm_api_key`。
+- **自动化测试增强**：新增 `v31_world_mutations_and_posts_batch_and_ping_version`、`v31_ghost_v3_exports_and_imports_world_tables` 与前端 `AntiRotGuards.test.ts`。
+
 ## [3.0.1] - 2026-12-25
 
 ### Fixed — Admin UI Visibility & Live Persona Sync

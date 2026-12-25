@@ -613,6 +613,67 @@ pub fn inscribe_marginalia(
     )))
 }
 
+pub fn update_fact_status(
+    pool: &DbPool,
+    fact_id: i64,
+    status: &str,
+    note: Option<&str>,
+) -> Result<bool> {
+    let valid_status = match status.trim() {
+        "active" | "confirmed" | "superseded" => status.trim(),
+        _ => anyhow::bail!("invalid fact status; expected active, confirmed, or superseded"),
+    };
+    let conn = pool.get()?;
+    let now = utcnow_iso();
+    let n = if valid_status == "superseded" {
+        conn.execute(
+            "UPDATE memory_facts SET status = ?2, superseded_note = COALESCE(?3, superseded_note), superseded_at = ?4 WHERE id = ?1",
+            params![
+                fact_id,
+                valid_status,
+                note.map(|s| s.trim().chars().take(140).collect::<String>()),
+                now,
+            ],
+        )?
+    } else {
+        conn.execute(
+            "UPDATE memory_facts SET status = ?2, superseded_note = COALESCE(?3, superseded_note) WHERE id = ?1",
+            params![
+                fact_id,
+                valid_status,
+                note.map(|s| s.trim().chars().take(140).collect::<String>()),
+            ],
+        )?
+    };
+    Ok(n > 0)
+}
+
+pub fn inscribe_manual_marginalia(
+    pool: &DbPool,
+    target_post_id: i64,
+    inscribed_date: &str,
+    note: &str,
+) -> Result<Vec<PostMarginalia>> {
+    let clean_note: String = note.trim().chars().take(160).collect();
+    if clean_note.is_empty() {
+        anyhow::bail!("marginalia note cannot be empty");
+    }
+    let conn = pool.get()?;
+    let now = utcnow_iso();
+    conn.execute(
+        "INSERT INTO post_marginalia (target_post_id, from_post_id, from_post_title, inscribed_date, note, created_at)
+         VALUES (?1, 0, '站长手批', ?2, ?3, ?4)",
+        params![
+            target_post_id,
+            inscribed_date.trim().chars().take(32).collect::<String>(),
+            clean_note,
+            now,
+        ],
+    )?;
+    drop(conn);
+    Ok(list_marginalia_for_post(pool, target_post_id))
+}
+
 pub fn list_marginalia_for_post(pool: &DbPool, post_id: i64) -> Vec<PostMarginalia> {
     let Ok(conn) = pool.get() else {
         return vec![];

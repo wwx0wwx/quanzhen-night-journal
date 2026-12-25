@@ -488,6 +488,7 @@ import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '../api'
 import AppError from '../components/AppError.vue'
 import AppLoading from '../components/AppLoading.vue'
+import { confirmAction } from '../composables/useConfirm'
 import { describeError } from '../utils/errors'
 import { inspirationProfiles } from '../utils/personaTemplates'
 
@@ -627,7 +628,7 @@ function toggleTemplateField(fieldKey) {
   activeTemplateField.value = activeTemplateField.value === fieldKey ? '' : fieldKey
 }
 
-function applyTemplate(fieldKey, template) {
+async function applyTemplate(fieldKey, template) {
   const nextValue = template[fieldKey]
   const currentValue = String(form[fieldKey] || '').trim()
   if (!currentValue) {
@@ -637,7 +638,10 @@ function applyTemplate(fieldKey, template) {
     return
   }
 
-  const overwrite = window.confirm(t('personaEdit.confirmTemplateOverwrite'))
+  const overwrite = await confirmAction({
+    title: t('common.confirm'),
+    message: t('personaEdit.confirmTemplateOverwrite'),
+  })
   form[fieldKey] = overwrite ? nextValue : `${String(form[fieldKey]).trim()}\n\n${nextValue}`
   messageType.value = 'success'
   message.value = overwrite
@@ -743,9 +747,14 @@ const defaultScenePool = [
   { 时间: '天亮前', 地点: '回府的路上', 天气: '残月', 方向: '办完事连夜赶回，快到王府时放慢脚步，整理好表情再进门' },
 ]
 
-function insertDefaultScenes() {
+async function insertDefaultScenes() {
   if (sceneRows.value.length > 0) {
-    if (!window.confirm(t('personaEdit.confirmDefaultScenesOverwrite'))) return
+    const ok = await confirmAction({
+      title: t('common.confirm'),
+      message: t('personaEdit.confirmDefaultScenesOverwrite'),
+      danger: true,
+    })
+    if (!ok) return
   }
   setSceneRows(defaultScenePool)
   messageType.value = 'success'
@@ -824,7 +833,12 @@ async function activate() {
 
 async function removePersona() {
   if (isDeleting.value) return
-  if (!window.confirm(t('personaEdit.deleteConfirm'))) return
+  const ok = await confirmAction({
+    title: t('common.delete'),
+    message: t('personaEdit.deleteConfirm'),
+    danger: true,
+  })
+  if (!ok) return
 
   isDeleting.value = true
   message.value = ''
@@ -851,9 +865,13 @@ onMounted(async () => {
   )
 })
 
-onBeforeRouteLeave(() => {
+onBeforeRouteLeave(async () => {
   if (formDirty.value) {
-    return window.confirm(t('common.unsavedLeave'))
+    return confirmAction({
+      title: t('common.unsavedTitle'),
+      message: t('common.unsavedLeave'),
+      danger: true,
+    })
   }
 })
 </script>

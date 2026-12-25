@@ -38,6 +38,7 @@ Every step is auditable. Every article can be traced back to its trigger, contex
 
 ## Features
 
+- **Admin Console Overhaul & Anti-Rot Guards (`v3.1`)** — 30-day writing heatmap, batch post archive/delete, live post links, tags/series/Markdown toolbar/`Ctrl+S` + read-only marginalia in editor, visibility-aware polling & visual `TaskReviewPanel`, offline SVG QR 2FA & password management (`SecurityCard`), full outpost directory filtering & world mutations, sticky save bar, 100% `zh-CN`/`en` i18n parity enforced by `AntiRotGuards.test.ts`, zero `window.confirm()`, and Ghost `3.0` migration covering all 4 world tables
 - **Living World & Dual-POV DM Engine (`v3.0`)** — splits hidden DM truth (`《暗簿》`: volume arcs, clue cards, NPC agendas) from Quanzhen's surface diary view (`《明账》`), with optional separate `world.dm_*` model override
 - **Outpost Book (`一京五道`)** — optional Komari probe sync (e.g. `https://vps.gp/api/nodes`) translating real node deltas (silent / restored / heavy / expiring / 3-miss decommission elegy) with **strictly zero modern words**
 - **Marginalia (`纸背补记`)** — bi-temporal belief tracking appends subtle pure-Markdown ink annotations to older posts when later entries overturn past assumptions, without mutating original text

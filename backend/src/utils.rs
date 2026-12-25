@@ -580,6 +580,16 @@ pub const KNOWN_AUDIT_EVENTS: &[(&str, &str, &str)] = &[
         "系统健康",
     ),
     ("system.signoff_reminder", "人工签发超时提醒", "写作任务"),
+    ("world.probe_sync", "暗桩巡检", "世界引擎"),
+    ("world.inject_stone", "投石入水", "世界引擎"),
+    ("world.retract_stone", "撤回投石", "世界引擎"),
+    ("world.update_inventory", "更新随身物匣", "世界引擎"),
+    ("world.update_thread", "更新伏笔线", "世界引擎"),
+    ("world.inscribe_marginalia", "手动落笔纸背补记", "世界引擎"),
+    ("world.update_fact", "更新待印证旧断", "世界引擎"),
+    ("world.set_rest_days", "调整剧情休笔", "世界引擎"),
+    ("narrative.story_rest", "剧情休笔跳过槽位", "定时任务"),
+    ("post.batch", "批量管理文章", "文章"),
 ];
 
 pub fn ensure_audit_event_definitions(pool: &DbPool) -> Result<()> {

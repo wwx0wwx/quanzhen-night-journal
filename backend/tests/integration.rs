@@ -1164,3 +1164,250 @@ async fn v30_world_api_and_dm_model_override_resolution() {
         .unwrap()
         .is_empty());
 }
+
+#[tokio::test]
+async fn v31_world_mutations_and_posts_batch_and_ping_version() {
+    let dir = TempDir::new().unwrap();
+    let (state, app) = setup_app(&dir);
+    let cookie = admin_cookie(&state);
+    let pid = state
+        .persona_engine
+        .get_active_persona()
+        .unwrap()
+        .unwrap()
+        .id;
+
+    // 1. /api/health/ping returns current crate version (3.1.0).
+    let (st, ping) = send_json(&app, "GET", "/api/health/ping", None, None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ping["data"]["version"], env!("CARGO_PKG_VERSION"));
+
+    // 2. Dashboard returns contiguous 30-day activity_30d and is_hibernating.
+    let (st, dash) = send_json(&app, "GET", "/api/dashboard", Some(&cookie), None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(dash["data"]["activity_30d"].as_array().unwrap().len(), 30);
+    assert!(dash["data"].get("is_hibernating").is_some());
+
+    // 3. Seed an outpost, inject a stone, retract it, and query /api/world/outposts.
+    {
+        let conn = state.pool.get().unwrap();
+        let now = utcnow_iso();
+        conn.execute(
+            "INSERT INTO world_outposts (node_id, raw_name, country, node_group, circuit, codename, keeper_note, status, first_seen_at, last_seen_at, last_online_at, last_uptime_secs, last_expires_in, miss_count, last_event_at)
+             VALUES (1, 'hk-edge-1', 'HK', 'OUT', '东海泊道', '潮信铺', '守铺老卒', 'online', ?1, ?1, ?1, 3600, 12, 0, NULL)",
+            params![now],
+        )
+        .unwrap();
+    }
+    let (st, outposts) = send_json(
+        &app,
+        "GET",
+        "/api/world/outposts?circuit=东海泊道&include_raw=true",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "outposts={outposts}");
+    assert_eq!(outposts["data"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(outposts["data"]["items"][0]["raw_name"], "hk-edge-1");
+
+    let (st, inj) = send_json(
+        &app,
+        "POST",
+        "/api/world/inject",
+        Some(&cookie),
+        None,
+        Some(json!({"kind": "street_rumor", "content": "南巷茶楼传闻"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let event_id = inj["data"]["id"].as_i64().unwrap();
+    let (st, _) = send_json(
+        &app,
+        "DELETE",
+        &format!("/api/world/events/{event_id}"),
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 4. Inventory add/update, rest days, marginalia & fact status update.
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        "/api/world/inventory",
+        Some(&cookie),
+        None,
+        Some(json!({"action": "add", "name": "伤药青瓷瓶", "condition": "余半瓶"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        "/api/world/rest",
+        Some(&cookie),
+        None,
+        Some(json!({"days": 2, "reason": "养伤"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let now = utcnow_iso();
+    let (p1, p2): (i64, i64) = {
+        let conn = state.pool.get().unwrap();
+        conn.execute(
+            "INSERT INTO posts (title, slug, front_matter, content_markdown, summary, status, persona_id, created_at, updated_at)
+             VALUES ('篇一', 'p1', '{}', '正文一', '摘要', 'draft', ?1, ?2, ?2)",
+            params![pid, now],
+        )
+        .unwrap();
+        let id1 = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO posts (title, slug, front_matter, content_markdown, summary, status, persona_id, created_at, updated_at)
+             VALUES ('篇二', 'p2', '{}', '正文二', '摘要', 'draft', ?1, ?2, ?2)",
+            params![pid, now],
+        )
+        .unwrap();
+        let id2 = conn.last_insert_rowid();
+        (id1, id2)
+    };
+
+    let (st, marg) = send_json(
+        &app,
+        "POST",
+        "/api/world/marginalia",
+        Some(&cookie),
+        None,
+        Some(json!({"target_post_id": p1, "inscribed_date": "深冬·小雪", "note": "当时漏看了门缝里的灰"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "marg={marg}");
+
+    let (st, p1_detail) = send_json(
+        &app,
+        "GET",
+        &format!("/api/posts/{p1}"),
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(p1_detail["data"]["marginalia"].as_array().unwrap().len(), 1);
+
+    // 5. Batch archive then batch delete.
+    let (st, b_arch) = send_json(
+        &app,
+        "POST",
+        "/api/posts/batch",
+        Some(&cookie),
+        None,
+        Some(json!({"ids": [p1, p2], "action": "archive"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "b_arch={b_arch}");
+    assert_eq!(b_arch["data"]["affected"], 2);
+
+    let (st, b_del) = send_json(
+        &app,
+        "POST",
+        "/api/posts/batch",
+        Some(&cookie),
+        None,
+        Some(json!({"ids": [p2], "action": "delete"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "b_del={b_del}");
+    assert_eq!(b_del["data"]["affected"], 1);
+}
+
+#[test]
+fn v31_ghost_v3_exports_and_imports_world_tables() {
+    use quanzhen_core::engine::world_dm::{inscribe_manual_marginalia, record_belief_fact};
+
+    let dir_a = TempDir::new().unwrap();
+    let (state_a, _) = setup_app(&dir_a);
+    let pid_a = state_a
+        .persona_engine
+        .get_active_persona()
+        .unwrap()
+        .unwrap()
+        .id;
+    let now = utcnow_iso();
+    let post_id_a: i64 = {
+        let conn = state_a.pool.get().unwrap();
+        conn.execute(
+            "INSERT INTO posts (title, slug, front_matter, content_markdown, summary, status, persona_id, created_at, updated_at)
+             VALUES ('旧记', 'old-ghost-post', '{}', '我昨晚独行过石桥。', '摘要', 'draft', ?1, ?2, ?2)",
+            params![pid_a, now],
+        )
+        .unwrap();
+        let post_id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO world_outposts (node_id, raw_name, country, node_group, circuit, codename, keeper_note, status, first_seen_at, last_seen_at, last_online_at, last_uptime_secs, last_expires_in, miss_count, last_event_at)
+             VALUES (101, 'us-box-1', 'US', 'OUT', '关外朔漠', '烽火台', '北地老驿', 'online', ?1, ?1, ?1, 7200, 30, 0, NULL)",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO world_events (source, event_kind, circuit, outpost_node_id, codename, wuxia_signal, severity, consumed_post_id, created_at)
+             VALUES ('admin_stone', 'street_rumor', '关外朔漠', NULL, '', '关外有驿马夜驰。', 4, NULL, ?1)",
+            params![now],
+        )
+        .unwrap();
+        post_id
+    };
+    let _ = record_belief_fact(
+        &state_a.pool,
+        pid_a,
+        post_id_a,
+        "旧记",
+        "老周",
+        "疑为北来暗线",
+    )
+    .unwrap();
+    let _ =
+        inscribe_manual_marginalia(&state_a.pool, post_id_a, "仲春", "后知老周并非此人").unwrap();
+
+    let path = state_a.ghost.export(true).unwrap();
+    let fname = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap()
+        .to_string();
+    let bytes = std::fs::read(&path).unwrap();
+    let preview = state_a.ghost.preview(&fname, &bytes).unwrap();
+    assert_eq!(preview["manifest"]["ghost_version"], "3.0");
+    assert_eq!(preview["manifest"]["counts"]["world_outposts"], 1);
+    assert_eq!(preview["manifest"]["counts"]["world_events"], 1);
+    assert_eq!(preview["manifest"]["counts"]["memory_facts"], 1);
+    assert_eq!(preview["manifest"]["counts"]["post_marginalia"], 1);
+
+    // Import into a brand-new instance and assert all 4 world tables arrived cleanly.
+    let dir_b = TempDir::new().unwrap();
+    let (state_b, _) = setup_app(&dir_b);
+    let report = state_b.ghost.import_ghost(&fname, &bytes, true).unwrap();
+    assert_eq!(report["manifest"]["counts"]["world_outposts"], 1);
+    assert_eq!(report["manifest"]["counts"]["world_events"], 1);
+    assert_eq!(report["manifest"]["counts"]["memory_facts"], 1);
+    assert_eq!(report["manifest"]["counts"]["post_marginalia"], 1);
+
+    let conn_b = state_b.pool.get().unwrap();
+    let outposts_b: i64 = conn_b
+        .query_row("SELECT COUNT(*) FROM world_outposts", [], |r| r.get(0))
+        .unwrap();
+    let facts_b: i64 = conn_b
+        .query_row("SELECT COUNT(*) FROM memory_facts", [], |r| r.get(0))
+        .unwrap();
+    let marg_b: i64 = conn_b
+        .query_row("SELECT COUNT(*) FROM post_marginalia", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(outposts_b, 1);
+    assert_eq!(facts_b, 1);
+    assert_eq!(marg_b, 1);
+}

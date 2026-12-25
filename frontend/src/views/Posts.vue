@@ -11,20 +11,12 @@
           type="button"
           :disabled="actionBusy"
           :data-tooltip="t('posts.tooltipWrite')"
-          @click="triggerTask"
+          @click="showTriggerModal = true"
         >
-          {{ isTriggering ? t('posts.writing') : t('posts.writeNow') }}
-        </button>
-        <button
-          class="btn ghost"
-          type="button"
-          :disabled="isLoading"
-          @click="load"
-        >
-          {{ t('posts.refreshList') }}
+          {{ t('posts.writeNow') }}
         </button>
         <RouterLink
-          class="btn primary"
+          class="btn ghost"
           to="/admin/posts/new"
           :data-tooltip="t('posts.tooltipNew')"
         >
@@ -33,20 +25,10 @@
         <button
           class="btn ghost"
           type="button"
-          :disabled="actionBusy"
-          :data-tooltip="t('posts.tooltipHibernate')"
-          @click="hibernate"
+          :disabled="isLoading"
+          @click="load"
         >
-          {{ isHibernating ? t('common.busy') : t('posts.hibernate') }}
-        </button>
-        <button
-          class="btn ghost"
-          type="button"
-          :disabled="actionBusy"
-          :data-tooltip="t('posts.tooltipWake')"
-          @click="wakeUp"
-        >
-          {{ isWakingUp ? t('common.busy') : t('posts.wake') }}
+          {{ t('posts.refreshList') }}
         </button>
       </div>
     </div>
@@ -147,16 +129,57 @@
       :title="t('posts.emptyTitle')"
       :description="t('posts.emptyDesc')"
       :action-label="t('empty.writeCta')"
-      @action="triggerTask"
+      @action="showTriggerModal = true"
     />
 
     <template v-else>
       <div class="panel panel-pad posts-ledger-meta">
-        <div>
-          <strong>共 {{ total }} 篇，第 {{ page }} / {{ totalPages }} 页，当前显示 {{ posts.length }} 篇。</strong>
+        <div class="button-row">
+          <label class="button-row gap-xs">
+            <input
+              type="checkbox"
+              :checked="allSelected"
+              @change="toggleSelectAll"
+            >
+            <span>{{ t('posts.selectAll') }}</span>
+          </label>
+          <strong>{{ t('posts.ledgerSummary', { total, page, totalPages, count: posts.length }) }}</strong>
         </div>
         <div class="muted">
-          主操作优先处理“待审核 / 可发布 / 失败待排查”的稿件，其余状态可延后整理。
+          {{ t('posts.ledgerHint') }}
+        </div>
+      </div>
+
+      <div
+        v-if="selectedIds.length"
+        class="batch-bar"
+      >
+        <span>{{ t('posts.batchSelected', { n: selectedIds.length }) }}</span>
+        <div class="button-row">
+          <button
+            class="btn ghost btn-small"
+            type="button"
+            :disabled="batchBusy"
+            @click="runBatch('archive')"
+          >
+            {{ t('posts.batchArchive') }}
+          </button>
+          <button
+            class="btn danger btn-small"
+            type="button"
+            :disabled="batchBusy"
+            @click="runBatch('delete')"
+          >
+            {{ t('posts.batchDelete') }}
+          </button>
+          <button
+            class="btn ghost btn-small"
+            type="button"
+            :disabled="batchBusy"
+            @click="selectedIds = []"
+          >
+            {{ t('common.clear') }}
+          </button>
         </div>
       </div>
 
@@ -169,6 +192,12 @@
           <div class="split">
             <div class="stack post-card-main">
               <div class="button-row">
+                <input
+                  type="checkbox"
+                  :checked="selectedIds.includes(post.id)"
+                  :aria-label="t('posts.selectPost', { id: post.id })"
+                  @change="toggleSelect(post.id)"
+                >
                 <span
                   class="tag"
                   :class="getStatusClass('post', post.status)"
@@ -202,18 +231,15 @@
                 </span>
               </div>
 
-              <div
-                class="stack post-card-heading"
-                style="gap: 8px"
-              >
+              <div class="stack post-card-heading gap-xs">
                 <div class="post-card-kicker">
-                  卷宗 #{{ post.id }}
+                  {{ t('posts.dossierId', { id: post.id }) }}
                 </div>
                 <RouterLink
                   class="post-title-link"
                   :to="`/admin/posts/${post.id}`"
                 >
-                  {{ post.title || `未命名文章 #${post.id}` }}
+                  {{ post.title || t('posts.untitled', { id: post.id }) }}
                 </RouterLink>
                 <div class="muted">
                   Slug: {{ post.slug || '-' }}
@@ -221,20 +247,20 @@
               </div>
 
               <div class="post-summary">
-                {{ post.summary || '暂无摘要，可进入编辑页补充。' }}
+                {{ post.summary || t('posts.noSummary') }}
               </div>
 
               <dl class="meta-grid">
                 <div>
-                  <dt>来源</dt>
-                  <dd>{{ post.task_id ? '自动生成' : '手动创建' }}</dd>
+                  <dt>{{ t('posts.metaSource') }}</dt>
+                  <dd>{{ post.task_id ? t('posts.sourceAuto') : t('posts.sourceManual') }}</dd>
                 </div>
                 <div>
                   <dt>{{ t('posts.persona') }}</dt>
                   <dd>{{ personaName(post.persona_id) }}</dd>
                 </div>
                 <div>
-                  <dt>任务</dt>
+                  <dt>{{ t('posts.metaTask') }}</dt>
                   <dd>
                     <RouterLink
                       v-if="post.task_id"
@@ -246,19 +272,19 @@
                   </dd>
                 </div>
                 <div>
-                  <dt>任务状态</dt>
+                  <dt>{{ t('posts.metaTaskStatus') }}</dt>
                   <dd>{{ post.task_status ? getStatusLabel('task', post.task_status) : '-' }}</dd>
                 </div>
                 <div>
-                  <dt>发布时间</dt>
+                  <dt>{{ t('posts.metaPublishedAt') }}</dt>
                   <dd>{{ formatDateTimeWithRelative(post.published_at) }}</dd>
                 </div>
                 <div>
-                  <dt>更新时间</dt>
+                  <dt>{{ t('posts.metaUpdatedAt') }}</dt>
                   <dd>{{ formatDateTimeWithRelative(post.updated_at) }}</dd>
                 </div>
                 <div>
-                  <dt>排队等待</dt>
+                  <dt>{{ t('posts.metaQueueWait') }}</dt>
                   <dd>{{ formatDurationMs(post.queue_wait_ms) }}</dd>
                 </div>
               </dl>
@@ -267,14 +293,14 @@
                 v-if="post.task_id"
                 class="muted"
               >
-                发布判定：{{ getPublishDecisionDescription(post) }}
+                {{ t('posts.decisionPrefix') }}{{ getPublishDecisionDescription(post) }}
               </div>
 
               <div
                 v-if="post.human_approved && !post.human_approval_recorded"
                 class="status-banner warning"
               >
-                这篇已发布稿件的人工签发路径来自历史记录推断，建议复核一次。
+                {{ t('posts.legacyApprovalHint') }}
               </div>
 
               <div
@@ -287,50 +313,59 @@
 
             <div class="button-row post-card-actions">
               <div class="post-card-actions-label">
-                处置动作
+                {{ t('posts.actionsLabel') }}
               </div>
               <RouterLink
                 class="btn ghost btn-small"
                 :to="`/admin/posts/${post.id}`"
               >
-                编辑
+                {{ t('posts.actionEdit') }}
               </RouterLink>
+              <a
+                v-if="post.status === 'published' && publicPostUrl(post)"
+                class="btn ghost btn-small"
+                :href="publicPostUrl(post)"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {{ t('posts.viewLive') }} ↗
+              </a>
               <RouterLink
                 v-if="post.task_id"
                 class="btn ghost btn-small"
                 :to="`/admin/tasks/${post.task_id}`"
               >
-                查看任务
+                {{ t('posts.actionViewTask') }}
               </RouterLink>
               <button
                 v-if="canPublish(post)"
                 class="btn primary btn-small"
                 type="button"
                 :disabled="!!activeActionKey"
-                data-tooltip="将文章直接发布到博客站点"
+                :data-tooltip="t('posts.tooltipPublish')"
                 @click="runAction(post, 'publish')"
               >
-                {{ actionLabel(post, 'publish', '发布') }}
+                {{ actionLabel(post, 'publish', t('posts.actionPublish')) }}
               </button>
               <button
                 v-if="canApprove(post)"
                 class="btn ghost btn-small"
                 type="button"
                 :disabled="!!activeActionKey"
-                data-tooltip="标记内容已审核，但暂不发布"
+                :data-tooltip="t('posts.tooltipApprove')"
                 @click="runAction(post, 'approve')"
               >
-                {{ actionLabel(post, 'approve', '审核通过') }}
+                {{ actionLabel(post, 'approve', t('posts.actionApprove')) }}
               </button>
               <button
                 v-if="canArchive(post)"
                 class="btn ghost btn-small"
                 type="button"
                 :disabled="!!activeActionKey"
-                data-tooltip="将文章从博客站点移除并归档"
+                :data-tooltip="t('posts.tooltipArchive')"
                 @click="runAction(post, 'archive')"
               >
-                {{ actionLabel(post, 'archive', '归档') }}
+                {{ actionLabel(post, 'archive', t('posts.actionArchive')) }}
               </button>
             </div>
           </div>
@@ -339,7 +374,7 @@
 
       <div class="panel panel-pad split">
         <div class="muted">
-          第 {{ page }} / {{ totalPages }} 页，共 {{ total }} 篇
+          {{ t('posts.pagination', { page, totalPages, total }) }}
         </div>
         <div class="button-row">
           <button
@@ -347,18 +382,23 @@
             :disabled="page <= 1 || isLoading"
             @click="changePage(page - 1)"
           >
-            上一页
+            {{ t('common.prevPage') }}
           </button>
           <button
             class="btn ghost btn-small"
             :disabled="page >= totalPages || isLoading"
             @click="changePage(page + 1)"
           >
-            下一页
+            {{ t('common.nextPage') }}
           </button>
         </div>
       </div>
     </template>
+
+    <TriggerWriteModal
+      :open="showTriggerModal"
+      @close="showTriggerModal = false"
+    />
   </section>
 </template>
 
@@ -369,6 +409,9 @@ import { api, unwrap } from '../api'
 import AppEmpty from '../components/AppEmpty.vue'
 import AppError from '../components/AppError.vue'
 import AppLoading from '../components/AppLoading.vue'
+import TriggerWriteModal from '../components/TriggerWriteModal.vue'
+import { confirmAction } from '../composables/useConfirm'
+import { useToastStore } from '../stores/toast'
 import { describeError, describeErrorCode } from '../utils/errors'
 import {
   getPublishDecisionClass,
@@ -379,6 +422,7 @@ import { POST_STATUS_OPTIONS, getReviewReasonLabel, getStatusClass, getStatusLab
 import { formatDateTimeWithRelative, formatDurationMs } from '../utils/time'
 
 const { t } = useI18n()
+const toast = useToastStore()
 const posts = ref([])
 const total = ref(0)
 const status = ref('')
@@ -392,17 +436,40 @@ const loadError = ref('')
 const activeActionKey = ref('')
 const actionError = ref('')
 const actionSuccess = ref('')
-const isTriggering = ref(false)
-const isHibernating = ref(false)
-const isWakingUp = ref(false)
+const showTriggerModal = ref(false)
+const selectedIds = ref([])
+const batchBusy = ref(false)
+const publicBaseUrl = ref('')
 
-const actionBusy = computed(
-  () => !!activeActionKey.value || isTriggering.value || isHibernating.value || isWakingUp.value,
-)
+const actionBusy = computed(() => !!activeActionKey.value || batchBusy.value)
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
+const allSelected = computed(
+  () => posts.value.length > 0 && posts.value.every((p) => selectedIds.value.includes(p.id)),
+)
+
+function publicPostUrl(post) {
+  if (!publicBaseUrl.value || !post.slug) return ''
+  return `${publicBaseUrl.value.replace(/\/$/, '')}/posts/${post.slug}/`
+}
+
+function toggleSelect(id) {
+  if (selectedIds.value.includes(id)) {
+    selectedIds.value = selectedIds.value.filter((item) => item !== id)
+  } else {
+    selectedIds.value = [...selectedIds.value, id]
+  }
+}
+
+function toggleSelectAll() {
+  if (allSelected.value) {
+    selectedIds.value = []
+  } else {
+    selectedIds.value = posts.value.map((p) => p.id)
+  }
+}
 
 function personaName(personaId) {
-  if (!personaId) return '未指定'
+  if (!personaId) return t('posts.personaUnassigned')
   return personas.value.find((item) => item.id === personaId)?.name || `#${personaId}`
 }
 
@@ -419,7 +486,7 @@ function canArchive(post) {
 }
 
 function actionLabel(post, action, idleLabel) {
-  return activeActionKey.value === `${action}:${post.id}` ? `${idleLabel}中…` : idleLabel
+  return activeActionKey.value === `${action}:${post.id}` ? t('common.busy') : idleLabel
 }
 
 function resetFilters() {
@@ -431,9 +498,9 @@ function resetFilters() {
 }
 
 function confirmMessage(post, action) {
-  if (action === 'publish') return `确认发布《${post.title}》？`
-  if (action === 'approve') return `确认将《${post.title}》标记为审核通过？`
-  return `确认归档《${post.title}》？归档后它会退出主列表。`
+  if (action === 'publish') return t('posts.confirmPublish', { title: post.title })
+  if (action === 'approve') return t('posts.confirmApprove', { title: post.title })
+  return t('posts.confirmArchive', { title: post.title })
 }
 
 async function load() {
@@ -458,8 +525,17 @@ async function load() {
     posts.value = postData.items || []
     total.value = postData.total || 0
     personas.value = personaData || []
+    selectedIds.value = []
+    if (!publicBaseUrl.value) {
+      Promise.resolve(unwrap(api.get('/config')))
+        .then((cfg) => {
+          const base = cfg?.['hugo.base_url']?.value || ''
+          if (typeof base === 'string') publicBaseUrl.value = base.trim()
+        })
+        .catch(() => {})
+    }
   } catch (error) {
-    loadError.value = describeError(error, '加载文章列表失败，请稍后重试。')
+    loadError.value = describeError(error, t('posts.loadFailed'))
   } finally {
     isLoading.value = false
   }
@@ -473,7 +549,12 @@ function changePage(nextPage) {
 
 async function runAction(post, action) {
   if (actionBusy.value) return
-  if (!window.confirm(confirmMessage(post, action))) return
+  const ok = await confirmAction({
+    title: t('posts.actionsLabel'),
+    message: confirmMessage(post, action),
+    danger: action === 'archive',
+  })
+  if (!ok) return
 
   actionError.value = ''
   actionSuccess.value = ''
@@ -481,64 +562,41 @@ async function runAction(post, action) {
 
   try {
     await unwrap(api.post(`/posts/${post.id}/${action}`))
-    const label = action === 'publish' ? '发布' : action === 'approve' ? '审核通过' : '归档'
-    actionSuccess.value = `文章《${post.title}》已${label}。`
+    const label = action === 'publish' ? t('posts.actionPublish') : action === 'approve' ? t('posts.actionApprove') : t('posts.actionArchive')
+    actionSuccess.value = t('posts.actionSuccessMsg', { title: post.title, action: label })
+    toast.success(actionSuccess.value)
     await load()
   } catch (error) {
-    actionError.value = describeError(error, '文章操作失败，请稍后重试。')
+    actionError.value = describeError(error, t('posts.actionFailed'))
+    toast.error(actionError.value)
   } finally {
     activeActionKey.value = ''
   }
 }
 
-async function triggerTask() {
-  if (actionBusy.value) return
+async function runBatch(action) {
+  if (batchBusy.value || !selectedIds.value.length) return
+  const ok = await confirmAction({
+    title: action === 'delete' ? t('posts.batchDelete') : t('posts.batchArchive'),
+    message: t('posts.batchConfirm', { action: action === 'delete' ? t('posts.batchDelete') : t('posts.batchArchive'), n: selectedIds.value.length }),
+    danger: true,
+  })
+  if (!ok) return
 
+  batchBusy.value = true
   actionError.value = ''
   actionSuccess.value = ''
-  isTriggering.value = true
   try {
-    const result = await unwrap(
-      api.post('/tasks/trigger', { trigger_source: 'manual', semantic_hint: '请开始今晚的写作' }),
-    )
-    actionSuccess.value = `写作任务 #${result.id} 已开始。`
+    const res = await unwrap(api.post('/posts/batch', { ids: selectedIds.value, action }))
+    actionSuccess.value = t('posts.batchSuccess', { n: res?.affected ?? selectedIds.value.length })
+    toast.success(actionSuccess.value)
+    selectedIds.value = []
     await load()
   } catch (error) {
-    actionError.value = describeError(error, '触发任务失败，请稍后重试。')
+    actionError.value = describeError(error, t('posts.actionFailed'))
+    toast.error(actionError.value)
   } finally {
-    isTriggering.value = false
-  }
-}
-
-async function hibernate() {
-  if (actionBusy.value) return
-
-  actionError.value = ''
-  actionSuccess.value = ''
-  isHibernating.value = true
-  try {
-    await unwrap(api.post('/cost/hibernate'))
-    actionSuccess.value = '系统已进入休眠，自动写作会先暂停。'
-  } catch (error) {
-    actionError.value = describeError(error, '进入休眠失败，请稍后重试。')
-  } finally {
-    isHibernating.value = false
-  }
-}
-
-async function wakeUp() {
-  if (actionBusy.value) return
-
-  actionError.value = ''
-  actionSuccess.value = ''
-  isWakingUp.value = true
-  try {
-    await unwrap(api.post('/cost/wake-up'))
-    actionSuccess.value = '系统已恢复写作。'
-  } catch (error) {
-    actionError.value = describeError(error, '恢复自动写作失败，请稍后重试。')
-  } finally {
-    isWakingUp.value = false
+    batchBusy.value = false
   }
 }
 

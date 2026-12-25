@@ -28,7 +28,10 @@ struct HealthQuery {
 }
 
 async fn ping() -> Response {
-    success(json!({"status": "ok"}))
+    success(json!({
+        "status": "ok",
+        "version": env!("CARGO_PKG_VERSION"),
+    }))
 }
 
 /// Public readiness endpoint (no secrets): returns 200 ok or 503 degraded based on DB,

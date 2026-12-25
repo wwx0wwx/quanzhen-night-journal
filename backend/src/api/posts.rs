@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(list_posts).post(create_post))
+        .route("/batch", post(batch_posts))
         .route(
             "/{post_id}",
             get(get_post).put(update_post).delete(delete_post),
@@ -349,7 +350,88 @@ async fn get_post(
         return error(StatusCode::NOT_FOUND, 1002, "文章不存在", None);
     };
     let task = load_task(&state, post.task_id);
-    success(post_to_dict(&post, task.as_ref()))
+    let mut data = post_to_dict(&post, task.as_ref());
+    if let Some(obj) = data.as_object_mut() {
+        obj.insert(
+            "marginalia".into(),
+            json!(list_marginalia_for_post(&state.pool, post.id)),
+        );
+    }
+    success(data)
+}
+
+#[derive(Deserialize)]
+struct BatchPostReq {
+    action: String,
+    ids: Vec<i64>,
+}
+
+async fn batch_posts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<BatchPostReq>,
+) -> Response {
+    if let Err(r) = state.require_user(&headers) {
+        return r;
+    }
+    let action = payload.action.trim();
+    if !matches!(action, "archive" | "delete") {
+        return error(
+            StatusCode::BAD_REQUEST,
+            1001,
+            "invalid batch action; expected archive or delete",
+            None,
+        );
+    }
+    let mut unique_ids: Vec<i64> = Vec::new();
+    for id in payload.ids {
+        if id > 0 && !unique_ids.contains(&id) {
+            unique_ids.push(id);
+        }
+        if unique_ids.len() >= 50 {
+            break;
+        }
+    }
+    if unique_ids.is_empty() {
+        return error(StatusCode::BAD_REQUEST, 1001, "ids cannot be empty", None);
+    }
+
+    let mut affected = 0usize;
+    let now = utcnow_iso();
+    for pid in &unique_ids {
+        let Some(post) = load_post(&state, *pid) else {
+            continue;
+        };
+        if post.status == "published" {
+            let _ = state.publisher.unpublish(&post.slug).await;
+        }
+        if let Ok(conn) = state.pool.get() {
+            let res = if action == "archive" {
+                conn.execute(
+                    "UPDATE posts SET status = 'archived', updated_at = ?2 WHERE id = ?1",
+                    params![pid, now],
+                )
+            } else {
+                conn.execute("DELETE FROM posts WHERE id = ?1", params![pid])
+            };
+            if res.unwrap_or(0) > 0 {
+                affected += 1;
+            }
+        }
+    }
+    if let Ok(conn) = state.pool.get() {
+        log_audit(
+            &conn,
+            "user",
+            "post.batch",
+            Some("post"),
+            None,
+            Some(json!({"action": action, "requested": unique_ids.len(), "affected": affected})),
+            None,
+            "info",
+        );
+    }
+    success(json!({"action": action, "affected": affected}))
 }
 
 async fn update_post(

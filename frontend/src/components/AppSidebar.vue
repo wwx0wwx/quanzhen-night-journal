@@ -15,7 +15,11 @@
           {{ brandTitle }}
         </div>
         <div class="sidebar-brand-sub">
-          {{ brandStatus }}
+          <span
+            class="status-dot"
+            :class="isHibernating ? 'sleeping' : 'ok'"
+          />
+          {{ isHibernating ? t('sidebar.sleeping') : brandStatus }}
         </div>
       </div>
     </div>
@@ -155,6 +159,16 @@
     </nav>
 
     <div class="sidebar-footer">
+      <a
+        v-if="publicBlogUrl"
+        :href="publicBlogUrl"
+        target="_blank"
+        rel="noopener"
+        class="sidebar-blog-link"
+      >
+        <span>{{ t('sidebar.openBlog') }}</span>
+        <span>↗</span>
+      </a>
       <div class="sidebar-user">
         <div class="sidebar-user-avatar">
           {{ avatarLetter }}
@@ -172,13 +186,16 @@
         <LanguageToggle />
         <ThemeToggle />
         <button
-          class="btn ghost btn-small"
+          class="btn ghost btn-small flex-1"
           type="button"
-          style="flex: 1"
           @click="handleLogout"
         >
           {{ t('common.logout') }}
         </button>
+      </div>
+      <div class="sidebar-version-row">
+        <span>{{ t('sidebar.versionLabel') }}</span>
+        <code>v{{ appVersion }}</code>
       </div>
     </div>
   </aside>
@@ -197,9 +214,11 @@ import ThemeToggle from './ThemeToggle.vue'
 defineProps({
   open: { type: Boolean, default: false },
   pendingCount: { type: Number, default: 0 },
+  isHibernating: { type: Boolean, default: false },
 })
 
 const emit = defineEmits(['close'])
+const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '3.1.0'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -209,6 +228,12 @@ const branding = reactive({
   siteTitle: '',
   panelTitle: '',
   panelStatusText: '',
+  blogBaseUrl: '',
+})
+
+const publicBlogUrl = computed(() => {
+  const u = String(branding.blogBaseUrl || '').trim()
+  return u.startsWith('http://') || u.startsWith('https://') ? u : ''
 })
 
 const brandTitle = computed(
@@ -240,6 +265,9 @@ function applyBranding(detail = {}) {
   if (Object.prototype.hasOwnProperty.call(detail, 'panel.status_text')) {
     branding.panelStatusText = String(detail['panel.status_text'] || '')
   }
+  if (Object.prototype.hasOwnProperty.call(detail, 'hugo.base_url')) {
+    branding.blogBaseUrl = String(detail['hugo.base_url'] || '')
+  }
 }
 
 async function loadBranding() {
@@ -249,6 +277,7 @@ async function loadBranding() {
       'site.title': data['site.title']?.value,
       'panel.title': data['panel.title']?.value,
       'panel.status_text': data['panel.status_text']?.value,
+      'hugo.base_url': data['hugo.base_url']?.value,
     })
   } catch {
     // keep defaults

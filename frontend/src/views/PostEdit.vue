@@ -90,6 +90,22 @@
               :placeholder="t('postEdit.placeholders.summary')"
             />
           </label>
+          <div class="grid two">
+            <label class="field">
+              <span>{{ t('postEdit.fields.tags') }}</span>
+              <input
+                v-model="tagsInput"
+                :placeholder="t('postEdit.placeholders.tags')"
+              >
+            </label>
+            <label class="field">
+              <span>{{ t('postEdit.fields.series') }}</span>
+              <input
+                v-model="seriesInput"
+                :placeholder="t('postEdit.placeholders.series')"
+              >
+            </label>
+          </div>
           <label class="field">
             <span>{{ t('common.status') }}</span>
             <select v-model="form.status">
@@ -103,8 +119,36 @@
             </select>
           </label>
           <label class="field">
-            <span>{{ t('postEdit.fields.body') }}</span>
+            <div class="split">
+              <span>{{ t('postEdit.fields.body') }}</span>
+              <span class="muted">{{ t('postEdit.charCount', { n: charCount }) }}</span>
+            </div>
+            <div class="md-toolbar">
+              <button
+                class="btn ghost btn-small"
+                type="button"
+                @click="insertSnippet('> ', '')"
+              >
+                {{ t('postEdit.mdQuote') }}
+              </button>
+              <button
+                class="btn ghost btn-small"
+                type="button"
+                @click="insertSnippet('**', '**')"
+              >
+                {{ t('postEdit.mdBold') }}
+              </button>
+              <button
+                class="btn ghost btn-small"
+                type="button"
+                @click="insertSnippet('\n---\n', '')"
+              >
+                {{ t('postEdit.mdHr') }}
+              </button>
+              <span class="muted">{{ t('postEdit.shortcutHint') }}</span>
+            </div>
             <textarea
+              ref="bodyRef"
               v-model="form.content_markdown"
               class="editor-textarea"
               :placeholder="t('postEdit.placeholders.body')"
@@ -198,10 +242,7 @@
                 :class="{ active: selectedRevisionId === revision.id }"
               >
                 <div class="split">
-                  <div
-                    class="stack"
-                    style="gap: 6px"
-                  >
+                  <div class="stack gap-xs">
                     <strong>{{ t('postEdit.revisionN', { n: revision.revision }) }}</strong>
                     <div class="muted">
                       {{ formatDateTimeWithRelative(revision.created_at) }}
@@ -242,6 +283,29 @@
             </div>
           </div>
 
+          <div
+            v-if="post.marginalia && post.marginalia.length"
+            class="panel panel-pad stack"
+          >
+            <div class="section-title">
+              {{ t('postEdit.marginaliaTitle') }}
+            </div>
+            <div class="list">
+              <div
+                v-for="item in post.marginalia"
+                :key="item.id"
+                class="list-item stack gap-xs"
+              >
+                <div class="muted">
+                  {{ item.inscribed_date || formatDateTimeWithRelative(item.created_at) }}
+                </div>
+                <div class="leading-relaxed">
+                  {{ item.note }}
+                </div>
+              </div>
+            </div>
+          </div>
+
           <DigitalStamp :stamp="post.digital_stamp" />
         </div>
       </div>
@@ -252,7 +316,7 @@
 <script setup>
 import DOMPurify from 'dompurify'
 import MarkdownIt from 'markdown-it'
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 
@@ -261,6 +325,8 @@ import AppEmpty from '../components/AppEmpty.vue'
 import AppError from '../components/AppError.vue'
 import AppLoading from '../components/AppLoading.vue'
 import DigitalStamp from '../components/DigitalStamp.vue'
+import { confirmAction } from '../composables/useConfirm'
+import { useToastStore } from '../stores/toast'
 import { describeError } from '../utils/errors'
 import { POST_STATUS_OPTIONS, getStatusLabel } from '../utils/statusMeta'
 import { formatDateTimeWithRelative } from '../utils/time'
@@ -268,10 +334,11 @@ import { formatDateTimeWithRelative } from '../utils/time'
 const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
+const toast = useToastStore()
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true })
 
 const isNew = computed(() => !route.params.id)
-const post = reactive({})
+const post = reactive({ marginalia: [] })
 const form = reactive({
   title: '',
   slug: '',
@@ -282,6 +349,9 @@ const form = reactive({
   persona_id: null,
   publish_target: 'hugo',
 })
+const tagsInput = ref('')
+const seriesInput = ref('')
+const bodyRef = ref(null)
 const revisions = ref([])
 const selectedRevisionId = ref(null)
 const isLoading = ref(true)
@@ -294,21 +364,63 @@ const message = ref('')
 const messageType = ref('info')
 
 const actionBusy = computed(() => isSaving.value || !!activeAction.value)
+const charCount = computed(() => String(form.content_markdown || '').trim().length)
 const previewHtml = computed(() => DOMPurify.sanitize(markdown.render(form.content_markdown || t('postEdit.emptyBody'))))
 const selectedRevision = computed(() => revisions.value.find((item) => item.id === selectedRevisionId.value) || null)
 
+function syncMetaToFrontMatter() {
+  const fm = { ...(form.front_matter && typeof form.front_matter === 'object' ? form.front_matter : {}) }
+  const tags = tagsInput.value
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  if (tags.length) fm.tags = tags
+  else delete fm.tags
+  if (seriesInput.value.trim()) fm.series = [seriesInput.value.trim()]
+  else delete fm.series
+  form.front_matter = fm
+}
+
+function insertSnippet(prefix, suffix) {
+  const el = bodyRef.value
+  const src = form.content_markdown || ''
+  if (!el || typeof el.selectionStart !== 'number') {
+    form.content_markdown = `${src}${prefix}${suffix}`
+    return
+  }
+  const start = el.selectionStart
+  const end = el.selectionEnd
+  const selected = src.slice(start, end)
+  form.content_markdown = `${src.slice(0, start)}${prefix}${selected}${suffix}${src.slice(end)}`
+  nextTick(() => {
+    el.focus()
+    const cursor = start + prefix.length + selected.length + suffix.length
+    el.setSelectionRange(cursor, cursor)
+  })
+}
+
+function handleKeydown(event) {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+    event.preventDefault()
+    save()
+  }
+}
+
 function applyPost(data) {
-  Object.assign(post, data)
+  Object.assign(post, { marginalia: [] }, data)
+  const fm = data.front_matter && typeof data.front_matter === 'object' ? data.front_matter : {}
   Object.assign(form, {
     title: data.title || '',
     slug: data.slug || '',
     summary: data.summary || '',
     content_markdown: data.content_markdown || '',
-    front_matter: data.front_matter || {},
+    front_matter: { ...fm },
     status: data.status || 'draft',
     persona_id: data.persona_id ?? null,
     publish_target: data.publish_target || 'hugo',
   })
+  tagsInput.value = Array.isArray(fm.tags) ? fm.tags.join(', ') : ''
+  seriesInput.value = Array.isArray(fm.series) ? fm.series[0] || '' : typeof fm.series === 'string' ? fm.series : ''
 }
 
 async function loadRevisions() {
@@ -353,12 +465,14 @@ async function save() {
 
   isSaving.value = true
   message.value = ''
+  syncMetaToFrontMatter()
   try {
     if (isNew.value) {
       const data = await unwrap(api.post('/posts', form))
       applyPost(data)
       messageType.value = 'success'
       message.value = t('postEdit.created')
+      toast.success(message.value)
       await router.replace(`/admin/posts/${data.id}`)
       await load()
       return
@@ -368,12 +482,14 @@ async function save() {
     applyPost(data)
     messageType.value = 'success'
     message.value = t('postEdit.saved')
+    toast.success(message.value)
     await nextTick()
     formDirty.value = false
     await loadRevisions()
   } catch (error) {
     messageType.value = 'error'
     message.value = describeError(error, t('postEdit.saveFailed'))
+    toast.error(message.value)
   } finally {
     isSaving.value = false
   }
@@ -387,7 +503,12 @@ function actionLabel(action) {
 
 async function runWorkflowAction(action) {
   if (activeAction.value) return
-  if (!window.confirm(t('postEdit.confirmAction', { action: actionLabel(action) }))) return
+  const ok = await confirmAction({
+    title: actionLabel(action),
+    message: t('postEdit.confirmAction', { action: actionLabel(action) }),
+    danger: action === 'archive',
+  })
+  if (!ok) return
 
   activeAction.value = action
   message.value = ''
@@ -396,10 +517,12 @@ async function runWorkflowAction(action) {
     applyPost(data)
     messageType.value = 'success'
     message.value = t('postEdit.actionDone', { action: actionLabel(action) })
+    toast.success(message.value)
     await loadRevisions()
   } catch (error) {
     messageType.value = 'error'
     message.value = describeError(error, t('postEdit.actionFailed', { action: actionLabel(action) }))
+    toast.error(message.value)
   } finally {
     activeAction.value = ''
   }
@@ -407,7 +530,12 @@ async function runWorkflowAction(action) {
 
 async function revertRevision(revision) {
   if (activeAction.value) return
-  if (!window.confirm(t('postEdit.confirmRevert', { n: revision.revision }))) return
+  const ok = await confirmAction({
+    title: t('postEdit.revertToRevision'),
+    message: t('postEdit.confirmRevert', { n: revision.revision }),
+    danger: true,
+  })
+  if (!ok) return
 
   activeAction.value = `revert:${revision.revision}`
   message.value = ''
@@ -416,20 +544,23 @@ async function revertRevision(revision) {
     applyPost(data)
     messageType.value = 'success'
     message.value = t('postEdit.reverted', { n: revision.revision })
+    toast.success(message.value)
     await loadRevisions()
   } catch (error) {
     messageType.value = 'error'
     message.value = describeError(error, t('postEdit.revertFailed'))
+    toast.error(message.value)
   } finally {
     activeAction.value = ''
   }
 }
 
 onMounted(async () => {
+  window.addEventListener('keydown', handleKeydown)
   await load()
   await nextTick()
   watch(
-    form,
+    [form, tagsInput, seriesInput],
     () => {
       formDirty.value = true
     },
@@ -437,9 +568,17 @@ onMounted(async () => {
   )
 })
 
-onBeforeRouteLeave(() => {
+onUnmounted(() => {
+  window.removeEventListener('keydown', handleKeydown)
+})
+
+onBeforeRouteLeave(async () => {
   if (formDirty.value) {
-    return window.confirm(t('common.unsavedLeave'))
+    return confirmAction({
+      title: t('common.unsavedTitle'),
+      message: t('common.unsavedLeave'),
+      danger: true,
+    })
   }
 })
 </script>

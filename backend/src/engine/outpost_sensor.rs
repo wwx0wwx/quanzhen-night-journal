@@ -638,6 +638,96 @@ impl OutpostSensor {
         Ok(ev)
     }
 
+    pub fn list_outposts(
+        &self,
+        circuit: Option<&str>,
+        status: Option<&str>,
+        q: Option<&str>,
+        include_raw: bool,
+        limit: usize,
+    ) -> Vec<Value> {
+        let Ok(conn) = self.pool.get() else {
+            return vec![];
+        };
+        let mut clauses: Vec<String> = Vec::new();
+        let mut binds: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(c) = circuit.map(str::trim).filter(|s| !s.is_empty()) {
+            clauses.push("circuit = ?".to_string());
+            binds.push(rusqlite::types::Value::Text(c.to_string()));
+        }
+        if let Some(s) = status.map(str::trim).filter(|s| !s.is_empty()) {
+            clauses.push("status = ?".to_string());
+            binds.push(rusqlite::types::Value::Text(s.to_string()));
+        }
+        if let Some(kw) = q.map(str::trim).filter(|s| !s.is_empty()) {
+            let pat = format!("%{kw}%");
+            if include_raw {
+                clauses.push(
+                    "(codename LIKE ? OR keeper_note LIKE ? OR raw_name LIKE ? OR country LIKE ?)"
+                        .to_string(),
+                );
+                binds.push(rusqlite::types::Value::Text(pat.clone()));
+                binds.push(rusqlite::types::Value::Text(pat.clone()));
+                binds.push(rusqlite::types::Value::Text(pat.clone()));
+                binds.push(rusqlite::types::Value::Text(pat));
+            } else {
+                clauses.push("(codename LIKE ? OR keeper_note LIKE ?)".to_string());
+                binds.push(rusqlite::types::Value::Text(pat.clone()));
+                binds.push(rusqlite::types::Value::Text(pat));
+            }
+        }
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", clauses.join(" AND "))
+        };
+        let eff_limit = limit.clamp(1, 200) as i64;
+        binds.push(rusqlite::types::Value::Integer(eff_limit));
+        let sql = format!(
+            "SELECT node_id, raw_name, country, node_group, circuit, codename, keeper_note,
+                    status, last_expires_in, last_uptime_secs, last_seen_at
+             FROM world_outposts
+             {where_sql}
+             ORDER BY
+               CASE status WHEN 'decommissioned' THEN 0 WHEN 'silent' THEN 1 ELSE 2 END,
+               COALESCE(last_expires_in, 9999) ASC,
+               node_id ASC
+             LIMIT ?"
+        );
+        let Ok(mut stmt) = conn.prepare(&sql) else {
+            return vec![];
+        };
+        stmt.query_map(rusqlite::params_from_iter(binds), |r| {
+            let mut obj = serde_json::Map::new();
+            obj.insert("node_id".into(), json!(r.get::<_, i64>(0)?));
+            if include_raw {
+                obj.insert("raw_name".into(), json!(r.get::<_, String>(1)?));
+                obj.insert("country".into(), json!(r.get::<_, String>(2)?));
+                obj.insert("node_group".into(), json!(r.get::<_, String>(3)?));
+            }
+            obj.insert("circuit".into(), json!(r.get::<_, String>(4)?));
+            obj.insert("codename".into(), json!(r.get::<_, String>(5)?));
+            obj.insert("keeper_note".into(), json!(r.get::<_, String>(6)?));
+            obj.insert("status".into(), json!(r.get::<_, String>(7)?));
+            obj.insert("last_expires_in".into(), json!(r.get::<_, Option<i64>>(8)?));
+            obj.insert("last_uptime_secs".into(), json!(r.get::<_, i64>(9)?));
+            obj.insert("last_seen_at".into(), json!(r.get::<_, String>(10)?));
+            Ok(Value::Object(obj))
+        })
+        .ok()
+        .map(|it| it.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default()
+    }
+
+    pub fn retract_admin_stone(&self, event_id: i64) -> Result<bool> {
+        let conn = self.pool.get()?;
+        let n = conn.execute(
+            "DELETE FROM world_events WHERE id = ?1 AND source = 'admin_stone' AND consumed_post_id IS NULL",
+            params![event_id],
+        )?;
+        Ok(n > 0)
+    }
+
     pub fn notable_outposts(&self, limit: usize) -> Vec<Value> {
         let Ok(conn) = self.pool.get() else {
             return vec![];

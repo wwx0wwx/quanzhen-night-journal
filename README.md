@@ -73,6 +73,12 @@
 - `doc/`：项目总纲、工程实施文档、数据库 Schema
 - `scripts/`：初始化、加密密钥、烟雾测试与回滚脚本
 
+## v3.1 管理后台与架构亮点
+
+- **全后台体验升级**：新增近 30 日写作热力条、文章批量归档/删除与原文外链、编辑器标签/卷宗/Markdown 工具栏/`Ctrl+S`/纸背补记只读视图、任务可见性感知轮询与 `TaskReviewPanel` 可视化审稿面板、设置页悬浮未保存条与离线 SVG 二维码 2FA、世界引擎完整暗桩检索与全量交互操作。
+- **反腐化护栏**：全面消除原生 `window.confirm()`、清理死 store 与死键、`zh-CN`/`en` 100% 键名对齐（由 `AntiRotGuards.test.ts` 持续校验），ESLint 启用 `@typescript-eslint/parser` 零警告检查。
+- **Ghost 3.0 全世界迁移**：`.ghost` 导入导出升级至 `3.0`，完整覆盖 `world_outposts`、`world_events`、`memory_facts`、`post_marginalia` 与 `world.dm_api_key`。
+
 ## v3.0 核心亮点（Living World）
 
 - **双视角剧本杀 DM 引擎**：《暗簿》（卷宗真相/线索卡/NPC 立场）与《明账》（第一人称日记表象）严格隔离，支持独立 `world.dm_*` 模型覆盖（留空复用主 LLM）。

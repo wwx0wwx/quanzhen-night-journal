@@ -84,7 +84,8 @@ async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Respons
         })
         .unwrap_or_default();
 
-    let today_prefix = format!("{}%", chrono::Utc::now().date_naive().format("%Y-%m-%d"));
+    let today_date = chrono::Utc::now().date_naive();
+    let today_prefix = format!("{}%", today_date.format("%Y-%m-%d"));
     let today_pv: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM public_page_views WHERE created_at LIKE ?1",
@@ -92,6 +93,38 @@ async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Respons
             |r| r.get(0),
         )
         .unwrap_or(0);
+
+    // 30-day contiguous publishing activity heatmap (date -> posts, chars).
+    let start_date = today_date - chrono::Duration::days(29);
+    let start_str = start_date.format("%Y-%m-%d").to_string();
+    let mut act_map: HashMap<String, (i64, i64)> = HashMap::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT substr(COALESCE(published_at, created_at), 1, 10) AS d, COUNT(*), COALESCE(SUM(LENGTH(content_markdown)), 0)
+         FROM posts
+         WHERE status = 'published' AND substr(COALESCE(published_at, created_at), 1, 10) >= ?1
+         GROUP BY d",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![start_str], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        }) {
+            for (d, cnt, chars) in rows.flatten() {
+                act_map.insert(d, (cnt, chars));
+            }
+        }
+    }
+    let activity_30d: Vec<Value> = (0..30)
+        .map(|offset| {
+            let d = (start_date + chrono::Duration::days(offset))
+                .format("%Y-%m-%d")
+                .to_string();
+            let (posts_n, chars_n) = act_map.get(&d).copied().unwrap_or((0, 0));
+            json!({"date": d, "posts": posts_n, "chars": chars_n})
+        })
+        .collect();
 
     let mut post_map: HashMap<i64, Post> = posts.iter().map(|p| (p.id, p.clone())).collect();
     for t in &tasks {
@@ -184,11 +217,18 @@ async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Respons
             .is_empty();
     let sys_init = state.config.get_bool("system.initialized", false);
     let domain_enabled = state.config.get_bool("site.domain_enabled", false);
+    let is_hibernating = state
+        .cost
+        .check_budget()
+        .map(|b| b.is_hibernating)
+        .unwrap_or(false);
 
     success(json!({
         "recent_posts": posts.iter().map(|p| post_to_dict(p, p.task_id.and_then(|id| task_map.get(&id)))).collect::<Vec<_>>(),
         "recent_tasks": recent_tasks,
         "cost": state.cost.get_summary("daily").unwrap_or_else(|_| json!({"period": "daily", "cost": 0, "tokens": 0})),
+        "is_hibernating": is_hibernating,
+        "activity_30d": activity_30d,
         "persona_stability": persona_score,
         "memory_coherence": memory_score,
         "risk_overview": {

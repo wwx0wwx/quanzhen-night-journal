@@ -167,6 +167,7 @@ import { api, unwrap } from '../api'
 import AppEmpty from '../components/AppEmpty.vue'
 import AppError from '../components/AppError.vue'
 import AppLoading from '../components/AppLoading.vue'
+import { confirmAction } from '../composables/useConfirm'
 import { describeError } from '../utils/errors'
 import { formatDateTimeWithRelative } from '../utils/time'
 
@@ -226,7 +227,12 @@ async function createMonitor() {
 
 async function deleteMonitor(item) {
   if (deletingId.value) return
-  if (!window.confirm(`确认删除监听目录 ${item.path} 吗？`)) return
+  const ok = await confirmAction({
+    title: t('common.delete'),
+    message: t('folderMonitors.deleteConfirm', { path: item.path }),
+    danger: true,
+  })
+  if (!ok) return
   deletingId.value = item.id
   message.value = ''
   try {

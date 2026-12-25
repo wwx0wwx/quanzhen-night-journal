@@ -40,16 +40,22 @@
           >{{ systemState.label }}</span>
           <h2>{{ systemState.label }}</h2>
           <p>{{ systemState.description }}</p>
-          <div
-            class="quick-actions"
-            style="margin-top: 16px"
-          >
-            <RouterLink
+          <div class="quick-actions mt-md">
+            <button
               class="btn primary"
-              to="/admin/posts"
+              type="button"
+              @click="showTriggerModal = true"
             >
               {{ t('dashboard.writeNow') }}
-            </RouterLink>
+            </button>
+            <button
+              class="btn ghost"
+              type="button"
+              :disabled="sleepBusy"
+              @click="toggleSleep"
+            >
+              {{ sleepBusy ? t('common.busy') : data.is_hibernating ? t('dashboard.wakeBtn') : t('dashboard.hibernateBtn') }}
+            </button>
             <RouterLink
               v-if="Number(data.risk_overview.waiting_human_signoff || 0) > 0"
               class="btn ghost"
@@ -146,6 +152,13 @@
       </div>
 
       <div
+        v-if="data.activity_30d && data.activity_30d.length"
+        class="panel panel-pad"
+      >
+        <ActivityHeatmap :days="data.activity_30d" />
+      </div>
+
+      <div
         v-if="worldState"
         class="panel panel-pad stack"
       >
@@ -154,10 +167,7 @@
             <div class="section-title">
               {{ t('world.panelTitle') }}
             </div>
-            <p
-              class="muted"
-              style="margin: 4px 0 0"
-            >
+            <p class="muted mt-xs m-0">
               {{ worldState.volume?.title }} · {{ t('world.episodeProgress', { cur: worldState.volume?.episodes_in_volume || 0, max: worldState.volume?.target_episodes || 18 }) }} · {{ worldState.persona_arc?.arc_stage }}
             </p>
           </div>
@@ -233,7 +243,7 @@
           <div class="button-row">
             <select
               v-model="stoneForm.kind"
-              style="max-width: 160px"
+              class="select-compact"
             >
               <option value="secret_edict">
                 {{ t('world.kindEdict') }}
@@ -247,7 +257,7 @@
             </select>
             <input
               v-model.trim="stoneForm.content"
-              style="flex: 1; min-width: 200px"
+              class="flex-1 min-w-200"
               maxlength="120"
               :placeholder="t('world.injectPlaceholder')"
             >
@@ -420,10 +430,7 @@
         </summary>
         <div class="collapsible-body stack">
           <div class="split">
-            <p
-              class="muted"
-              style="margin: 0"
-            >
+            <p class="muted m-0">
               {{ t('dashboard.healthHint') }}
             </p>
             <button
@@ -537,6 +544,11 @@
           </div>
         </div>
       </details>
+
+      <TriggerWriteModal
+        :open="showTriggerModal"
+        @close="showTriggerModal = false"
+      />
     </template>
   </section>
 </template>
@@ -546,12 +558,14 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { api, unwrap } from '../api'
+import ActivityHeatmap from '../components/ActivityHeatmap.vue'
 import AppEmpty from '../components/AppEmpty.vue'
 import AppError from '../components/AppError.vue'
 import AppLoading from '../components/AppLoading.vue'
 import CostChart from '../components/CostChart.vue'
 import StabilityGauge from '../components/StabilityGauge.vue'
 import SignoffQueue from '../components/SignoffQueue.vue'
+import TriggerWriteModal from '../components/TriggerWriteModal.vue'
 import { useToastStore } from '../stores/toast'
 import { describeError, describeErrorCode } from '../utils/errors'
 import {
@@ -580,6 +594,28 @@ const healthProbe = reactive({ busy: false, error: '' })
 const worldState = ref(null)
 const worldBusy = ref(false)
 const stoneForm = reactive({ kind: 'secret_edict', content: '' })
+const showTriggerModal = ref(false)
+const sleepBusy = ref(false)
+
+async function toggleSleep() {
+  if (sleepBusy.value) return
+  sleepBusy.value = true
+  try {
+    if (data.is_hibernating) {
+      await unwrap(api.post('/cost/wake-up'))
+      data.is_hibernating = false
+      toast.success(t('dashboard.wakeSuccess'))
+    } else {
+      await unwrap(api.post('/cost/hibernate'))
+      data.is_hibernating = true
+      toast.success(t('dashboard.hibernateSuccess'))
+    }
+  } catch (error) {
+    toast.error(describeError(error))
+  } finally {
+    sleepBusy.value = false
+  }
+}
 
 const signoffTasks = computed(() =>
   (data.recent_tasks || []).filter((task) => task.status === 'waiting_human_signoff'),

@@ -444,6 +444,7 @@ import AppError from '../components/AppError.vue'
 import AppEmpty from '../components/AppEmpty.vue'
 import AppLoading from '../components/AppLoading.vue'
 import MemoryTree from '../components/MemoryTree.vue'
+import { confirmAction } from '../composables/useConfirm'
 import { describeError } from '../utils/errors'
 import {
   MEMORY_LEVEL_OPTIONS,
@@ -679,7 +680,12 @@ async function promoteMemory(memory) {
 
 async function deleteMemory(memory) {
   if (activeAction.value) return
-  if (!window.confirm(`确认删除素材 #${memory.id} 吗？此操作不能撤销。`)) return
+  const ok = await confirmAction({
+    title: t('common.delete'),
+    message: t('memories.deleteConfirm', { id: memory.id }),
+    danger: true,
+  })
+  if (!ok) return
   activeAction.value = `delete:${memory.id}`
   message.value = ''
   try {

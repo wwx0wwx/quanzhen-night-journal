@@ -118,15 +118,15 @@
               </dd>
             </div>
             <div>
-              <dt>开始时间</dt>
+              <dt>{{ t('tasks.started') }}</dt>
               <dd>{{ formatDateTimeWithRelative(task.started_at) }}</dd>
             </div>
             <div>
-              <dt>结束时间</dt>
+              <dt>{{ t('tasks.finished') }}</dt>
               <dd>{{ formatDateTimeWithRelative(task.finished_at) }}</dd>
             </div>
             <div>
-              <dt>排队等待</dt>
+              <dt>{{ t('tasks.queueWait') }}</dt>
               <dd>{{ formatDurationMs(task.queue_wait_ms) }}</dd>
             </div>
           </dl>
@@ -143,10 +143,12 @@
         {{ task.error_message }}
       </div>
 
+      <TaskReviewPanel :trace="task.trace" />
+
       <details class="panel panel-pad trace-panel">
         <summary class="trace-summary">
           <span class="section-title">Trace JSON</span>
-          <span class="muted">默认折叠，只在排查问题时展开。</span>
+          <span class="muted">{{ t('taskDetail.traceHint') }}</span>
         </summary>
         <pre>{{ traceText }}</pre>
       </details>
@@ -164,7 +166,10 @@ const { t } = useI18n()
 import { api, unwrap } from '../api'
 import AppError from '../components/AppError.vue'
 import AppLoading from '../components/AppLoading.vue'
+import TaskReviewPanel from '../components/TaskReviewPanel.vue'
 import TaskTimeline from '../components/TaskTimeline.vue'
+import { usePolling } from '../composables/usePolling'
+import { useToastStore } from '../stores/toast'
 import { describeError, describeErrorCode } from '../utils/errors'
 import {
   getPublishDecisionClass,
@@ -175,6 +180,7 @@ import { getStatusClass, getStatusDescription, getStatusLabel } from '../utils/s
 import { formatDateTimeWithRelative, formatDurationMs } from '../utils/time'
 
 const route = useRoute()
+const toast = useToastStore()
 const task = reactive({})
 const isLoading = ref(true)
 const loadError = ref('')
@@ -202,18 +208,25 @@ const taskPrimaryMessage = computed(() => {
   return getStatusDescription('task', task.status)
 })
 
-async function load() {
-  isLoading.value = true
+async function load(silent = false) {
+  if (!silent) isLoading.value = true
   loadError.value = ''
 
   try {
     Object.assign(task, await unwrap(api.get(`/tasks/${route.params.id}`)))
+    if (task.status && !TERMINAL_STATES.includes(task.status)) {
+      polling.start()
+    } else {
+      polling.stop()
+    }
   } catch (error) {
-    loadError.value = describeError(error, t('taskDetail.loadFailed'))
+    if (!silent) loadError.value = describeError(error, t('taskDetail.loadFailed'))
   } finally {
-    isLoading.value = false
+    if (!silent) isLoading.value = false
   }
 }
+
+const polling = usePolling(() => load(true), 3000)
 
 async function approve() {
   const ok = await confirmAction({
@@ -286,7 +299,8 @@ async function retry() {
     const payload = task.persona_id ? { persona_id: task.persona_id } : {}
     const result = await unwrap(api.post('/tasks/trigger', payload))
     messageType.value = 'success'
-    message.value = `已重新触发任务 #${result.id}。`
+    message.value = t('triggerModal.success', { id: result.id })
+    toast.success(message.value)
   } catch (err) {
     messageType.value = 'error'
     message.value = describeError(err, t('taskDetail.retryFailed'))
