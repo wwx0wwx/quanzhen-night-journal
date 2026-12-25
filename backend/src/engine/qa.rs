@@ -4,6 +4,7 @@ use crate::adapters::embedding::{
 use crate::db::DbPool;
 use crate::engine::config_store::ConfigStore;
 use crate::engine::narrative::NarrativePlanner;
+use crate::engine::story_ledger::find_form;
 use crate::models::{row_to_post, Post};
 use crate::utils::{extract_title, json_loads_or, normalize_title, token_overlap_score};
 use anyhow::Result;
@@ -46,6 +47,65 @@ const WUXIA_CLICHE_PHRASES: &[&str] = &[
     "慢慢收拢",
 ];
 
+/// Modern tech/server/tool terms strictly forbidden when `qa.zero_modern_words` is active
+/// (and always forbidden inside `outpost_sensor` translations).
+const MODERN_FORBIDDEN_WORDS: &[&str] = &[
+    "vps",
+    "cpu",
+    "gpu",
+    "ram",
+    "http",
+    "https",
+    "api",
+    "ssh",
+    "docker",
+    "linux",
+    "debian",
+    "ubuntu",
+    "服务器",
+    "探针",
+    "节点",
+    "带宽",
+    "机房",
+    "内存",
+    "硬盘",
+    "网卡",
+    "延迟",
+    "告警",
+    "数据库",
+    "脚本",
+    "代码",
+    "在线率",
+    "端口",
+    "扳手",
+    "螺丝刀",
+    "手电筒",
+    "手机",
+    "电脑",
+    "塑料",
+    "混凝土",
+    "柏油路",
+];
+
+pub fn check_modern_words(content: &str) -> (bool, Vec<String>) {
+    let lower = content.to_ascii_lowercase();
+    let mut hits = Vec::new();
+    for &term in MODERN_FORBIDDEN_WORDS {
+        if term.is_ascii() {
+            // Word-boundary match for short ASCII tokens so words like "capital" never trip "api".
+            let pattern = format!(r"(?i)\b{}\b", regex::escape(term));
+            if let Ok(re) = Regex::new(&pattern) {
+                if re.is_match(&lower) {
+                    hits.push(term.to_string());
+                }
+            }
+        } else if content.contains(term) {
+            hits.push(term.to_string());
+        }
+    }
+    (hits.is_empty(), hits)
+}
+
 #[derive(Clone)]
 pub struct QaEngine {
     pool: DbPool,
@@ -63,16 +123,32 @@ impl QaEngine {
     }
 
     pub async fn check(&self, content: &str, persona_id: i64) -> Value {
-        let length_ok = self.check_length(content);
+        self.check_with_form(content, persona_id, None).await
+    }
+
+    pub async fn check_with_form(
+        &self,
+        content: &str,
+        persona_id: i64,
+        form_id: Option<&str>,
+    ) -> Value {
+        let length_ok = self.check_length_for_form(content, form_id);
         let forbidden_ok = self.check_forbidden(content);
         let template_ok = self.check_template_phrases(content);
         let language_ok = self.check_language(content);
-        let (perspective_ok, perspective_reason) = self.check_perspective(content);
+        let (perspective_ok, perspective_reason) =
+            self.check_perspective_for_form(content, form_id);
         let (format_ok, format_reason) = self.check_format(content);
         let (title_ok, title_reason, title_clash_id) = self.check_title_unique(content, persona_id);
         let (opening_ok, opening_reason, opening_clash_id, opening_score) =
             self.check_opening_fingerprint(content, persona_id);
         let (cliche_ok, cliche_hits, cliche_reason) = check_cliches(content);
+        let zero_modern = self.config.get_bool("qa.zero_modern_words", false);
+        let (modern_ok, modern_hits) = if zero_modern {
+            check_modern_words(content)
+        } else {
+            (true, vec![])
+        };
         let dup = self.check_duplicate(content, persona_id).await;
         let duplicate_ok = dup
             .get("duplicate_ok")
@@ -86,7 +162,7 @@ impl QaEngine {
 
         let mut risk_level = calculate_risk(
             length_ok,
-            forbidden_ok,
+            forbidden_ok && modern_ok,
             template_ok,
             language_ok,
             perspective_ok,
@@ -101,6 +177,7 @@ impl QaEngine {
 
         let passed = length_ok
             && forbidden_ok
+            && modern_ok
             && template_ok
             && language_ok
             && perspective_ok
@@ -114,6 +191,8 @@ impl QaEngine {
         json!({
             "length_ok": length_ok,
             "forbidden_ok": forbidden_ok,
+            "modern_ok": modern_ok,
+            "modern_hits": modern_hits,
             "template_ok": template_ok,
             "language_ok": language_ok,
             "perspective_ok": perspective_ok,
@@ -191,19 +270,33 @@ impl QaEngine {
             .unwrap_or_default()
     }
 
-    fn check_length(&self, content: &str) -> bool {
-        let min_len = self
+    fn check_length_for_form(&self, content: &str, form_id: Option<&str>) -> bool {
+        let cfg_min = self
             .config
             .get("qa.min_length", "900")
             .ok()
             .and_then(|s| s.trim().parse::<usize>().ok())
             .unwrap_or(900);
-        let max_len = self
+        let cfg_max = self
             .config
             .get("qa.max_length", "5000")
             .ok()
             .and_then(|s| s.trim().parse::<usize>().ok())
             .unwrap_or(5000);
+        let (min_len, max_len) = match form_id {
+            Some(fid) if !fid.trim().is_empty() => {
+                let spec = find_form(fid);
+                // Respect micro-form breathing room while honoring strict small test overrides (< 220).
+                let eff_min = if cfg_min < spec.min_chars {
+                    cfg_min
+                } else {
+                    spec.min_chars
+                };
+                let eff_max = spec.max_chars.max(cfg_max);
+                (eff_min, eff_max)
+            }
+            _ => (cfg_min, cfg_max),
+        };
         let len = content.trim().chars().count();
         min_len <= len && len <= max_len
     }
@@ -335,7 +428,11 @@ impl QaEngine {
         true
     }
 
-    fn check_perspective(&self, content: &str) -> (bool, &'static str) {
+    fn check_perspective_for_form(
+        &self,
+        content: &str,
+        form_id: Option<&str>,
+    ) -> (bool, &'static str) {
         static EN_FIRST_RE: OnceLock<Regex> = OnceLock::new();
         static EN_SECOND_RE: OnceLock<Regex> = OnceLock::new();
         let req = self
@@ -347,7 +444,12 @@ impl QaEngine {
         if req == "any" {
             return (true, "");
         }
-        let body = body_text(content);
+        let body_raw = body_text(content);
+        let body = if matches!(form_id, Some("copied_insert")) {
+            strip_blockquotes(&body_raw)
+        } else {
+            body_raw
+        };
         let narration = strip_quoted_dialogue(&body);
         let second_zh: usize = SECOND_PERSON_MARKERS
             .iter()
@@ -625,6 +727,13 @@ pub fn check_cliches(content: &str) -> (bool, Vec<String>, String) {
         );
     }
     (true, hits, String::new())
+}
+
+pub fn strip_blockquotes(text: &str) -> String {
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with('>'))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub fn strip_quoted_dialogue(text: &str) -> String {

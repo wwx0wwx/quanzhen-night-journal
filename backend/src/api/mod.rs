@@ -15,6 +15,7 @@ pub mod setup;
 pub mod tasks;
 pub mod telemetry;
 pub mod webhook;
+pub mod world;
 
 use crate::state::AppState;
 use axum::Router;
@@ -38,4 +39,5 @@ pub fn build_api_router() -> Router<AppState> {
         .nest("/dashboard", dashboard::router())
         .nest("/folder-monitors", folder_monitors::router())
         .nest("/audit", audit::router())
+        .nest("/world", world::router())
 }

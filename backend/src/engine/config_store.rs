@@ -15,6 +15,7 @@ use url::Url;
 pub const SECRET_KEYS: &[&str] = &[
     "llm.api_key",
     "embedding.api_key",
+    "world.dm_api_key",
     "webhook.auth_token",
     "notify.bearer_token",
 ];
@@ -45,6 +46,7 @@ pub const ALLOWED_PUBLIC_CONFIG_PREFIXES: &[&str] = &[
     "sensory.",
     "site.",
     "webhook.",
+    "world.",
 ];
 
 pub fn is_secret_key(key: &str) -> bool {
@@ -56,7 +58,7 @@ pub fn infer_category(key: &str, fallback: &str) -> String {
     match prefix {
         "site" | "panel" | "llm" | "embedding" | "schedule" | "backup" | "budget" | "qa"
         | "webhook" | "notify" | "anti_perfection" | "sensory" | "hugo" | "system"
-        | "narrative" => prefix.to_string(),
+        | "narrative" | "world" => prefix.to_string(),
         _ => fallback.to_string(),
     }
 }
@@ -98,7 +100,8 @@ pub fn validate_public_config_entry(entry: &ConfigEntryInput) -> Result<(), Stri
 pub fn validate_config_value(key: &str, value: &str) -> Result<(), String> {
     let stripped = value.trim();
     match key {
-        "llm.base_url" | "embedding.base_url" | "notify.webhook_url" => {
+        "llm.base_url" | "embedding.base_url" | "notify.webhook_url" | "world.dm_base_url"
+        | "world.probe_url" => {
             validate_optional_url(key, stripped)?;
         }
         "hugo.base_url" => {
@@ -121,7 +124,13 @@ pub fn validate_config_value(key: &str, value: &str) -> Result<(), String> {
         | "anti_perfection.cooldown_hours"
         | "sensory.blind_zone_minutes"
         | "narrative.posts_per_world_year" => validate_int_range(key, stripped, Some(0), None)?,
-        k if k.starts_with("narrative.state.") => return Ok(()),
+        "world.probe_poll_minutes" => validate_int_range(key, stripped, Some(5), Some(1440))?,
+        k if k.starts_with("narrative.state.")
+            || k.starts_with("narrative.ledger.")
+            || k.starts_with("narrative.dm_bible.") =>
+        {
+            return Ok(())
+        }
         "budget.daily_limit_usd" | "budget.monthly_limit_usd" => {
             validate_float_range(key, stripped, Some(0.0), None)?
         }
@@ -143,7 +152,11 @@ pub fn validate_config_value(key: &str, value: &str) -> Result<(), String> {
         | "backup.auto_enabled"
         | "backup.include_ghost_weekly"
         | "backup.ghost_weekly_enabled"
-        | "llm.disable_thinking" => {
+        | "llm.disable_thinking"
+        | "world.probe_enabled"
+        | "world.marginalia_enabled"
+        | "world.allow_story_rest"
+        | "qa.zero_modern_words" => {
             if !matches!(
                 stripped.to_ascii_lowercase().as_str(),
                 "0" | "1" | "true" | "false" | "yes" | "no" | "on" | "off"

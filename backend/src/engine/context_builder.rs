@@ -5,9 +5,13 @@ use crate::engine::memory::MemoryEngine;
 use crate::engine::narrative::{
     NarrativePlanner, NarrativeState, NarrativeTaskCard, DEFAULT_POSTS_PER_WORLD_YEAR,
 };
+use crate::engine::outpost_sensor::{OutpostSensor, WorldEvent};
 use crate::engine::persona::PersonaEngine;
 use crate::engine::prompt_builder::{GenerationContext, RecentPostContext};
 use crate::engine::story_ledger::{temporal_context_for_date, StoryLedger};
+use crate::engine::world_dm::{
+    extract_dynamic_ngrams, list_active_facts, DmSecretBible, MemoryFact,
+};
 use crate::models::{row_to_post, row_to_sensory, Event, GenerationTask, Persona, SensorySnapshot};
 use crate::utils::{json_loads_or, utcnow};
 use rusqlite::{params, OptionalExtension};
@@ -23,14 +27,21 @@ pub struct ContextBuilder {
     pool: DbPool,
     config: ConfigStore,
     memory: MemoryEngine,
+    outpost_sensor: OutpostSensor,
 }
 
 impl ContextBuilder {
-    pub fn new(pool: DbPool, config: ConfigStore, memory: MemoryEngine) -> Self {
+    pub fn new(
+        pool: DbPool,
+        config: ConfigStore,
+        memory: MemoryEngine,
+        outpost_sensor: OutpostSensor,
+    ) -> Self {
         Self {
             pool,
             config,
             memory,
+            outpost_sensor,
         }
     }
 
@@ -48,7 +59,23 @@ impl ContextBuilder {
         );
 
         let temporal = temporal_context_for_date(utcnow());
-        let ledger = self.load_or_seed_ledger(persona);
+        let mut ledger = self.load_or_seed_ledger(persona);
+        ledger.ensure_v3_physical_seed();
+        let dm_bible = self.load_or_seed_dm_bible(persona.id);
+        let world_events: Vec<WorldEvent> = self.outpost_sensor.pending_events(2);
+        let active_facts: Vec<MemoryFact> = list_active_facts(&self.pool, persona.id, 12);
+        let recent_bodies = self.get_recent_bodies(persona.id, 15);
+        let dynamic_ngrams = extract_dynamic_ngrams(&recent_bodies);
+        let zero_modern_words = self.config.get_bool("qa.zero_modern_words", false);
+
+        let force_climax = dm_bible.current_volume.episodes_in_volume
+            >= dm_bible.current_volume.target_episodes.saturating_sub(1);
+        let allow_dream = dm_bible.persona_arc.emotional_fatigue >= 6.5
+            || dm_bible.persona_arc.posts_since_dream >= 18;
+        let prefer_urgent = world_events
+            .iter()
+            .any(|e| e.event_kind == "decommissioned");
+
         let seed_mat = format!(
             "{}:{}:{}:{}",
             persona.id,
@@ -56,7 +83,8 @@ impl ContextBuilder {
             temporal.date,
             ledger.recent_episodes.len()
         );
-        let (chosen_form, chosen_hook, focus_thread) = ledger.pick_next_turn(&seed_mat);
+        let (chosen_form, chosen_hook, focus_thread) =
+            ledger.pick_next_turn_v3(&seed_mat, force_climax, allow_dream, prefer_urgent);
 
         // FIX v2.1: Dynamic memory search query built from focus thread + narrative form + event,
         // NOT the static full persona identity/worldview blob that caused echo-chamber retrieval!
@@ -105,6 +133,15 @@ impl ContextBuilder {
             "lord_policy": chosen_form.lord_policy,
             "opening_hook": chosen_hook.id,
             "opening_hook_label": chosen_hook.label,
+            "form_target_hint": chosen_form.target_hint,
+            "volume_number": dm_bible.current_volume.volume_number,
+            "volume_title": dm_bible.current_volume.title,
+            "volume_episode": dm_bible.current_volume.episodes_in_volume,
+            "volume_phase": dm_bible.current_volume.phase,
+            "active_crack_index": dm_bible.persona_arc.active_crack_index,
+            "pending_world_event_ids": world_events.iter().map(|e| e.id).collect::<Vec<_>>(),
+            "dynamic_ngrams": dynamic_ngrams,
+            "zero_modern_words": zero_modern_words,
             "focus_thread_id": focus_thread_id,
             "focus_thread_title": focus_thread_title,
             "cooldown_motifs": ledger.cooldown_motifs,
@@ -133,11 +170,49 @@ impl ContextBuilder {
             temporal,
             ledger,
             ledger_brief,
+            dm_bible,
+            world_events,
+            active_facts,
+            dynamic_ngrams,
+            zero_modern_words,
             chosen_form_id: chosen_form.id.to_string(),
             chosen_hook_id: chosen_hook.id.to_string(),
             focus_thread_id,
         };
         (ctx, snap_val)
+    }
+
+    pub fn load_or_seed_dm_bible(&self, persona_id: i64) -> DmSecretBible {
+        let key = DmSecretBible::state_key(persona_id);
+        let raw = self.config.get(&key, "").unwrap_or_default();
+        if let Some(bible) = DmSecretBible::from_json(Some(&raw)) {
+            if !bible.current_volume.title.trim().is_empty() {
+                return bible;
+            }
+        }
+        let seeded = DmSecretBible::seed_quanzhen_volume1();
+        let _ = self.config.set(
+            &key,
+            Some(&seeded.to_json()),
+            Some("narrative"),
+            Some(false),
+        );
+        seeded
+    }
+
+    fn get_recent_bodies(&self, persona_id: i64, limit: usize) -> Vec<String> {
+        let Ok(conn) = self.pool.get() else {
+            return vec![];
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT content_markdown FROM posts WHERE persona_id = ?1 AND status = 'published' ORDER BY published_at DESC, id DESC LIMIT ?2",
+        ) else {
+            return vec![];
+        };
+        stmt.query_map(params![persona_id, limit as i64], |r| r.get::<_, String>(0))
+            .ok()
+            .map(|it| it.filter_map(|r| r.ok()).collect())
+            .unwrap_or_default()
     }
 
     pub fn load_or_seed_ledger(&self, persona: &Persona) -> StoryLedger {

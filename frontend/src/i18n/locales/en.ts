@@ -849,6 +849,47 @@ export default {
       placeholder: "15",
       help: "About 15 posts ≈ 1 world year. At one post/day, 3–5 months of real posts ≈ 6–10 shadow years.",
     },
+    'qa.zero_modern_words': {
+      label: "Zero modern words check",
+      help: "Rejects modern tech, server, or contemporary tool terms to keep classical immersion pure.",
+    },
+    'world.probe_enabled': {
+      label: "Enable outpost monitor",
+      help: "Polls node status periodically and translates deltas into classical circuit signals (zero modern words).",
+    },
+    'world.probe_url': {
+      label: "Probe API URL",
+      placeholder: "https://vps.gp/api/nodes",
+      help: "Compatible with public Komari nodes JSON endpoints.",
+    },
+    'world.probe_poll_minutes': {
+      label: "Outpost poll interval (min)",
+      placeholder: "30",
+      help: "Range: 5 to 1440 minutes.",
+    },
+    'world.marginalia_enabled': {
+      label: "Enable marginalia notes",
+      help: "When a new entry overturns a past belief, appends a subtle annotation to the older post and rebuilds.",
+    },
+    'world.allow_story_rest': {
+      label: "Allow story rest days",
+      help: "When enabled, lets the DM skip 1–2 scheduled slots for travel or recovery arcs.",
+    },
+    'world.dm_base_url': {
+      label: "DM model Base URL (optional)",
+      placeholder: "Leave blank to reuse main LLM",
+      help: "Optional separate model for DM directing, critic, and fact extraction. Falls back to main LLM if blank.",
+    },
+    'world.dm_api_key': {
+      label: "DM model API key (optional)",
+      placeholder: "sk-...",
+      help: "Keep ****** to preserve the stored key.",
+    },
+    'world.dm_model_id': {
+      label: "DM model ID (optional)",
+      placeholder: "e.g. deepseek-reasoner",
+      help: "Leave blank to reuse the main LLM model ID.",
+    },
     'qa.required_language': {
       label: "Target language",
       placeholder: "zh",
@@ -1024,6 +1065,10 @@ export default {
         title: 'Advanced',
         description: 'Less common controls; usually leave folded.',
       },
+      world: {
+        title: 'World Engine & Outposts',
+        description: 'Configure optional DM model override, vps.gp outpost book, marginalia notes, and story rest days.',
+      },
     },
   },
   toast: {
@@ -1095,5 +1140,25 @@ export default {
   theme: {
     toLight: 'Switch to light',
     toDark: 'Switch to dark',
+  },
+  world: {
+    panelTitle: 'World Engine & Outposts',
+    episodeProgress: 'Ep {cur} / {max}',
+    marginaliaCount: '{n} marginalia notes',
+    syncProbe: 'Sync Outposts',
+    syncSuccess: 'Outposts synced: {total} nodes, {events} new signals',
+    outpostsOnline: 'Online Outposts',
+    outpostsSilent: 'Silent Outposts',
+    outpostsDecommissioned: 'Decommissioned',
+    activeFacts: 'Active Beliefs',
+    eventConsumed: 'Woven',
+    eventPending: 'Pending',
+    injectTitle: 'Cast a Stone (send a <=120-char edict/rumor to the DM)',
+    kindEdict: 'Court Edict',
+    kindRumor: 'Street Rumor',
+    kindNote: 'Doorway Note',
+    injectPlaceholder: 'e.g. A strange courier asked for old ledgers near the south dock',
+    injectSubmit: 'Cast into World',
+    injectSuccess: 'Queued in the DM ledger for upcoming entries',
   },
 }

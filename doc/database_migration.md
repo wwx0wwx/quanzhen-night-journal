@@ -8,42 +8,29 @@
 
 ## 自动迁移
 
-系统启动时会自动检测并补全缺失的列和表。迁移逻辑位于 `backend/database.py` 的 `init_database()` 函数中：
+系统启动时会自动检测并补全缺失的列和表。迁移逻辑位于 Rust 后端 `backend/src/db.rs` 的 `init_database()` 函数中：
 
-```python
-async def _ensure_column(conn, table, column, ddl):
-    # 检查列是否存在，不存在则执行 ALTER TABLE
+```rust
+fn ensure_column(conn: &Connection, table: &str, column: &str, ddl: &str) -> Result<()> {
+    // 检查列是否存在，不存在则执行 ALTER TABLE
+}
 ```
 
-每次版本更新后重启容器，新增的数据库字段会自动补全，无需手动执行 SQL。
+`v3.0.0` 新增的四张表（`world_outposts`、`world_events`、`memory_facts`、`post_marginalia`）全部采用纯新增 `CREATE TABLE IF NOT EXISTS` 策略，不修改或删除任何既有业务表列，确保可以无损回滚到 `v2.1.0`。
 
-## 手动升级步骤
+## 一键回滚至 v2.1.0（生产 VPS）
 
-如果需要手动执行数据库变更：
+仓库提供 `scripts/rollback_v2_1.sh`：
 
 ```bash
-# 1. 备份数据库
-docker exec qz-core python -c "
-import shutil
-shutil.copy2('/app/data/quanzhen.db', '/app/data/quanzhen.db.backup')
-print('backup created')
-"
+# 仅校验镜像标签、数据库快照完整性与 Hugo 内容备份
+bash scripts/rollback_v2_1.sh --dry-run
 
-# 2. 执行 SQL（示例）
-docker exec qz-core python -c "
-import sqlite3
-conn = sqlite3.connect('/app/data/quanzhen.db')
-conn.execute('ALTER TABLE personas ADD COLUMN new_field TEXT NOT NULL DEFAULT \"\"')
-conn.commit()
-conn.close()
-print('migration done')
-"
-
-# 3. 重启服务
-docker compose restart core
+# 实际执行回滚（停服务 → 还原 DB 与 hugo_content → 切回 v2.1.0-rollback 镜像 → 触发重建 → 等待就绪）
+bash scripts/rollback_v2_1.sh --execute
 ```
 
-## 备份与恢复
+## 手动备份与恢复
 
 ### 通过管理后台备份
 
@@ -51,32 +38,17 @@ docker compose restart core
 2. 点击「创建数据库备份」
 3. 在备份列表中点击「下载」
 
-### 通过命令行备份
+### 通过命令行进行 WAL 安全备份
 
 ```bash
-# 导出数据库文件
-docker cp qz-core:/app/data/quanzhen.db ./quanzhen-backup-$(date +%Y%m%d).db
-
-# 导出 Hugo 内容
-docker cp qz-hugo:/hugo/content ./content-backup/
-```
-
-### 恢复数据库
-
-```bash
-# 停止服务
-docker compose stop core
-
-# 替换数据库文件
-docker cp ./quanzhen-backup.db qz-core:/app/data/quanzhen.db
-
-# 重启服务
-docker compose start core
+sqlite3 /var/lib/docker/volumes/quanzhen-night-journal_app_data/_data/quanzhen.db \
+  ".backup './quanzhen-backup-$(date +%Y%m%d).sqlite3'"
+sqlite3 ./quanzhen-backup-$(date +%Y%m%d).sqlite3 "PRAGMA integrity_check;"
 ```
 
 ### 定时备份
 
-系统内置了定时备份任务（通过 APScheduler），可在 `/admin/ghost` 页面查看备份历史。备份文件保存在 `/app/data/backups/` 目录中。
+系统内置了原生 Tokio 定时任务（`backend/src/scheduler.rs`），支持在设置页开启自动 WAL 安全备份，并在 `/admin/ghost` 页面查看备份历史。备份文件保存在 `/app/data/backups/` 目录中。
 
 ## JWT Secret 轮换
 
@@ -93,7 +65,6 @@ docker compose restart core
 
 ## 注意事项
 
-- SQLite 不支持并发写入，但 WAL 模式允许并发读写
-- 单用户博客场景下 SQLite 性能完全足够
-- 备份时建议先停止 core 服务，避免写入冲突
-- 每次升级前务必备份数据库
+- SQLite 不支持多进程并发写入，但 WAL 模式允许并发读写。
+- 备份优先使用 `sqlite3 .backup` 或管理后台在线快照接口，避免直接 `cp` 正在写入的 WAL 数据库。
+- 每次大版本升级前务必保留 Docker 镜像 `:rollback` 标签、SQLite 快照与 `hugo_content` 归档包。

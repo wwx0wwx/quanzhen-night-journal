@@ -337,8 +337,8 @@ fn v21_story_ledger_temporal_sensory_and_cliche_qa() {
     // 2. StoryLedger canon + rotation
     let mut ledger = StoryLedger::seed_quanzhen_canon();
     let (f1, h1, t1) = ledger.pick_next_turn("seed-a");
-    assert_ne!(f1.id, "dialogue_slice", "must avoid recent form");
-    assert_ne!(f1.id, "idle_crevice", "idle_crevice gated by gap >= 8");
+    assert_ne!(f1.id, "copied_insert", "must avoid recent form");
+    assert_ne!(f1.id, "quiet_night", "quiet_night gated by gap >= 6");
     assert_ne!(h1.id, "sensory_jolt", "must avoid recent hook");
     assert!(t1.is_some());
     let fact = ExtractedFact {
@@ -904,4 +904,263 @@ async fn audit_and_sensory_chart_data_match_frontend_contracts() {
         "chart-data must be an array for Sensory.vue"
     );
     assert!(chart["data"][0].get("sampled_at").is_some());
+}
+
+#[test]
+fn v30_outpost_sensor_zero_modern_words_and_decommission_elegy() {
+    use quanzhen_core::engine::outpost_sensor::{map_circuit, OutpostSensor};
+    use quanzhen_core::engine::qa::check_modern_words;
+
+    assert_eq!(map_circuit("IN", "CN"), "京畿九坊");
+    assert_eq!(map_circuit("OUT", "HK"), "东海泊道");
+    assert_eq!(map_circuit("OUT", "DE"), "西域商道");
+    assert_eq!(map_circuit("OUT", "US"), "关外朔漠");
+    assert_eq!(map_circuit("OUT", "VN"), "南疆瘴道");
+
+    let dir = TempDir::new().unwrap();
+    let (state, _app) = setup_app(&dir);
+    let sensor = OutpostSensor::new(state.pool.clone(), state.config.clone(), false);
+
+    // Baseline with 2 online + 1 offline (null metrics!) + 1 expiring node.
+    let base_json = json!({
+        "nodes": [
+            {"id": 1, "name": "vps-de-prod-1", "country": "DE", "group": "OUT", "online": true, "last_seen_ago": 2, "expires_in": 45, "metrics": {"cpu": 12.0, "mem_used": 100, "mem_total": 1000, "uptime": 36000000}},
+            {"id": 2, "name": "hk-edge-node", "country": "HK", "group": "OUT", "online": true, "last_seen_ago": 3, "expires_in": 4, "metrics": {"cpu": 5.0, "mem_used": 200, "mem_total": 1000, "uptime": 864000}},
+            {"id": 3, "name": "jp-offline", "country": "JP", "group": "OUT", "online": false, "last_seen_ago": 15000, "expires_in": 20, "metrics": null}
+        ]
+    }).to_string();
+    let r1 = sensor.sync_from_json(&base_json).unwrap();
+    assert_eq!(r1.total_nodes, 3);
+    assert!(r1.baseline_seed);
+    assert_eq!(r1.skipped_modern_guard, 0);
+
+    // Subsequent poll: node 1 missing (miss 1..3 -> decommissioned elegy), node 2 heavy, node 3 restored, node 4 added!
+    let next_json = json!({
+        "nodes": [
+            {"id": 2, "name": "hk-edge-node", "country": "HK", "group": "OUT", "online": true, "last_seen_ago": 1, "expires_in": 3, "metrics": {"cpu": 92.0, "mem_used": 200, "mem_total": 1000, "uptime": 900000}},
+            {"id": 3, "name": "jp-offline", "country": "JP", "group": "OUT", "online": true, "last_seen_ago": 1, "expires_in": 19, "metrics": {"cpu": 10.0, "mem_used": 100, "mem_total": 1000, "uptime": 1000}},
+            {"id": 4, "name": "us-new-box", "country": "US", "group": "OUT", "online": true, "last_seen_ago": 1, "expires_in": 60, "metrics": {"cpu": 8.0, "mem_used": 100, "mem_total": 1000, "uptime": 3600}}
+        ]
+    }).to_string();
+    let r2 = sensor.sync_from_json(&next_json).unwrap();
+    assert_eq!(r2.restored_events, 1);
+    assert_eq!(r2.new_outposts, 1);
+    assert_eq!(
+        r2.decommissioned_events, 0,
+        "1st miss must not decommission"
+    );
+
+    let _ = sensor.sync_from_json(&next_json).unwrap(); // 2nd miss
+    let r4 = sensor.sync_from_json(&next_json).unwrap(); // 3rd miss -> 撤桩烧账!
+    assert_eq!(r4.decommissioned_events, 1);
+
+    // Verify EVERY single emitted wuxia_signal contains zero modern/ASCII words!
+    let events = sensor.pending_events(20);
+    assert!(!events.is_empty());
+    for ev in &events {
+        let (clean, hits) = check_modern_words(&ev.wuxia_signal);
+        assert!(clean, "modern word leaked: {hits:?} in {}", ev.wuxia_signal);
+        assert!(
+            !ev.wuxia_signal.chars().any(|c| c.is_ascii_alphabetic()),
+            "ASCII leaked in outpost signal: {}",
+            ev.wuxia_signal
+        );
+    }
+    assert!(events
+        .iter()
+        .any(|e| e.event_kind == "decommissioned" && e.severity == 5));
+}
+
+#[tokio::test]
+async fn v30_qa_form_lengths_copied_insert_and_zero_modern_words() {
+    let dir = TempDir::new().unwrap();
+    let (state, _app) = setup_app(&dir);
+    let pid = state
+        .persona_engine
+        .get_active_persona()
+        .unwrap()
+        .unwrap()
+        .id;
+    state
+        .config
+        .set("qa.zero_modern_words", Some("1"), Some("qa"), Some(false))
+        .unwrap();
+    state
+        .config
+        .set("qa.min_length", Some("900"), Some("qa"), Some(false))
+        .unwrap();
+
+    // 1. Short urgent_fragment (~280 chars) PASSES even when global qa.min_length is 900!
+    let mut short_frag = "# 急夜雨札\n\n我撞开偏门时左肩磕在湿门框上，袖口还在滴黑泥。老赵没留灯，只在青石阶下压了半截断烛。信已毁在渡口炭盆里，灰还没冷透，我便顺着后墙翻了出来。风从东面吹过屋脊，瓦缝里卡着几根新折的干草。我把湿袄挂在横木上，坐下摸了摸怀里那半张残纸，边角还好好的。灯油快尽了，明日再去东市问老陈。".to_string();
+    while short_frag.chars().count() < 260 {
+        short_frag.push_str("风声紧了一阵，又沉下去，我没再点灯。");
+    }
+    let qa_short = state
+        .qa
+        .check_with_form(&short_frag, pid, Some("urgent_fragment"))
+        .await;
+    assert_eq!(qa_short["length_ok"], true, "qa_short={qa_short}");
+    assert_eq!(qa_short["modern_ok"], true, "qa_short={qa_short}");
+
+    // 2. copied_insert with `> 你……` blockquote passes perspective QA!
+    let mut insert = "# 夹页抄录\n\n我从废窑砖缝里抽出一张折成三折的短笺，原样誊在这里：\n\n> 你若真想查邕州旧事，明夜莫去青石渡，去东市药铺后巷。\n\n我把原纸搁在灯罩旁烤干。这手字偏左，却不是老赵的笔锋，我也没急着禀明王爷。".to_string();
+    while insert.chars().count() < 540 {
+        insert.push_str("砚台里的墨快干了，我盯着那行偏左的小字看了许久，终究没把它划掉。");
+    }
+    let qa_ins = state
+        .qa
+        .check_with_form(&insert, pid, Some("copied_insert"))
+        .await;
+    assert_eq!(qa_ins["perspective_ok"], true, "qa_ins={qa_ins}");
+    assert_eq!(qa_ins["length_ok"], true, "qa_ins={qa_ins}");
+
+    // 3. Modern word strictly blocked when qa.zero_modern_words=1!
+    let modern = format!("{short_frag} 他递来一把扳手查验那台服务器。");
+    let qa_mod = state
+        .qa
+        .check_with_form(&modern, pid, Some("urgent_fragment"))
+        .await;
+    assert_eq!(qa_mod["modern_ok"], false, "expected modern fail: {qa_mod}");
+}
+
+#[test]
+fn v30_dynamic_ngrams_and_marginalia_markdown() {
+    use quanzhen_core::engine::publisher::render_hugo_markdown_with_marginalia;
+    use quanzhen_core::engine::world_dm::{
+        extract_dynamic_ngrams, inscribe_marginalia, record_belief_fact, PostMarginalia,
+    };
+
+    let bodies = vec![
+        "青石渡口起雾的时候，我把旧剑穗压进袖口。".to_string(),
+        "今夜青石渡口雾大，我又摸了一遍袖中残纸。".to_string(),
+        "黎明前过青石渡口，船板滑得站不稳。".to_string(),
+    ];
+    let ngrams = extract_dynamic_ngrams(&bodies);
+    assert!(
+        ngrams.iter().any(|g| g.contains("青石渡口")),
+        "expected 青石渡口 in {ngrams:?}"
+    );
+
+    let dir = TempDir::new().unwrap();
+    let (state, _app) = setup_app(&dir);
+    let fid =
+        record_belief_fact(&state.pool, 1, 10, "旧渡疑云", "老吴", "疑为收黑钱的外线").unwrap();
+    let res = inscribe_marginalia(
+        &state.pool,
+        fid,
+        25,
+        "旧药方",
+        "深冬·冬至",
+        "老吴实为当年姐姐所救旧卒",
+        "那夜看走了眼，欠老吴一壶烧酒。",
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(res.0, 10);
+    assert_eq!(res.1.len(), 1);
+
+    let post = Post {
+        id: 10,
+        title: "旧渡疑云".to_string(),
+        slug: "10-old-ferry".to_string(),
+        front_matter: "{}".to_string(),
+        content_markdown: "# 旧渡疑云\n\n我当年只觉得老吴眼神太冷。".to_string(),
+        summary: "旧渡疑云".to_string(),
+        status: "published".to_string(),
+        persona_id: Some(1),
+        task_id: None,
+        published_at: Some(utcnow_iso()),
+        revision: 1,
+        publish_target: "hugo".to_string(),
+        digital_stamp: None,
+        review_info: "{}".to_string(),
+        created_at: utcnow_iso(),
+        updated_at: utcnow_iso(),
+    };
+    let notes: Vec<PostMarginalia> = res.1;
+    let md = render_hugo_markdown_with_marginalia(&post, &notes);
+    assert!(md.contains("> **纸背补记 · 深冬·冬至**"));
+    assert!(md.contains("欠老吴一壶烧酒。"));
+}
+
+#[tokio::test]
+async fn v30_world_api_and_dm_model_override_resolution() {
+    let dir = TempDir::new().unwrap();
+    let (state, app) = setup_app(&dir);
+    let cookie = admin_cookie(&state);
+
+    // 1. DM override falls back to llm.* when blank, overrides when all 3 set.
+    state
+        .config
+        .set(
+            "llm.base_url",
+            Some("https://main.example/v1"),
+            Some("llm"),
+            Some(false),
+        )
+        .unwrap();
+    state
+        .config
+        .set("llm.api_key", Some("sk-main"), Some("llm"), Some(true))
+        .unwrap();
+    state
+        .config
+        .set("llm.model_id", Some("main-model"), Some("llm"), Some(false))
+        .unwrap();
+    assert_eq!(
+        state.orchestrator.resolve_dm_llm_config().unwrap().2,
+        "main-model"
+    );
+
+    state
+        .config
+        .set(
+            "world.dm_base_url",
+            Some("https://dm.example/v1"),
+            Some("world"),
+            Some(false),
+        )
+        .unwrap();
+    state
+        .config
+        .set("world.dm_api_key", Some("sk-dm"), Some("world"), Some(true))
+        .unwrap();
+    state
+        .config
+        .set(
+            "world.dm_model_id",
+            Some("dm-reasoner"),
+            Some("world"),
+            Some(false),
+        )
+        .unwrap();
+    assert_eq!(
+        state.orchestrator.resolve_dm_llm_config().unwrap().2,
+        "dm-reasoner"
+    );
+
+    // 2. Unauthenticated world API rejected.
+    let (st, _) = send_json(&app, "GET", "/api/world/state", None, None, None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // 3. Inject stone & read back from /api/world/state.
+    let (st, inj) = send_json(
+        &app,
+        "POST",
+        "/api/world/inject",
+        Some(&cookie),
+        None,
+        Some(json!({"kind": "street_rumor", "content": "南巷茶铺昨夜来了个口音怪异的盐商", "circuit": "京畿九坊"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "inj={inj}");
+
+    let (st, ws) = send_json(&app, "GET", "/api/world/state", Some(&cookie), None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ws["data"]["volume"]["title"], "第一卷·青石暗渡");
+    assert_eq!(ws["data"]["dm_model_override"], "dm-reasoner");
+    assert!(!ws["data"]["outposts"]["recent_events"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 }

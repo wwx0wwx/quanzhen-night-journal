@@ -63,23 +63,31 @@
 
 ## 当前结构
 
-- `backend/`：FastAPI Core、任务状态机、记忆/人格/感知/成本/审计/迁移
-- `frontend/`：Vue 3 + Vite 管理后台（含关于页、可视化调度选择器）
+- `backend/`：Rust (Axum 0.8 + Tokio + rusqlite) Core、任务状态机、双视角 DM 引擎、暗桩传感器、记忆/人格/感知/成本/审计/迁移
+- `frontend/`：Vue 3 + Vite 管理后台（含关于页、可视化调度选择器、世界引擎与投石入水面板）
 - `presets/`：人格预设包（JSON 定义 + 种子记忆 + 种子博文）
 - `content/`：Hugo 站点内容（运行时生成）
 - `hugo/`：Hugo 配置
 - `hugo-builder/`：Hugo Sidecar 入口脚本
 - `caddy/`：Caddy 站点与后台网关
 - `doc/`：项目总纲、工程实施文档、数据库 Schema
-- `scripts/`：初始化、加密密钥、烟雾测试等辅助脚本
+- `scripts/`：初始化、加密密钥、烟雾测试与回滚脚本
+
+## v3.0 核心亮点（Living World）
+
+- **双视角剧本杀 DM 引擎**：《暗簿》（卷宗真相/线索卡/NPC 立场）与《明账》（第一人称日记表象）严格隔离，支持独立 `world.dm_*` 模型覆盖（留空复用主 LLM）。
+- **一京五道暗桩户口簿**：可选接入 Komari 探针（如 `https://vps.gp/api/nodes`），将节点状态差分（失联/恢复/骤忙/临期/撤桩烧账）以**严格零现代词**的古典暗号融入夜记。
+- **纸背补记**：新夜记推翻旧判断时，在不改写原文的前提下于旧文末尾追加淡墨批注并自动重建 Hugo。
+- **七副日记面孔 & 活人裂缝**：支持 `急夜残札`（220–720 字）到 `卷末长夜`（1350–3400 字）自然呼吸起伏，含 `夹页誊抄`、`勘验簿页`、`惊梦碎笔` 与随身物匣因果链。
+- **零现代词守卫 & 投石入水**：`qa.zero_modern_words` 阻止现代词穿帮；后台可投递 120 字内密令/风闻给幕后 DM 发酵。
 
 ## 本地开发
 
 ### 后端
 
 ```bash
-uv sync --extra dev
-uv run uvicorn backend.main:app --reload
+cd backend
+cargo run --bin quanzhen-core
 ```
 
 ### 前端
@@ -93,11 +101,10 @@ npm run dev
 ## 测试
 
 ```bash
-uv run pytest backend/tests
-cd frontend && npm run typecheck
-cd frontend && npm run lint
-cd frontend && npm test
-cd frontend && npm run build
+cargo fmt --manifest-path backend/Cargo.toml --check
+cargo clippy --manifest-path backend/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path backend/Cargo.toml
+cd frontend && npm run typecheck && npm run lint && npm test && npm run build
 ```
 
 如需做部署后烟雾验证，可运行：
@@ -179,9 +186,10 @@ docker compose up -d --build
 
 ## 运行校验
 
-- 后端：`pytest backend/tests`
+- 后端：`cargo fmt --manifest-path backend/Cargo.toml --check && cargo clippy --manifest-path backend/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path backend/Cargo.toml`
 - 前端测试：`cd frontend && npm test`
 - 前端类型与风格：`cd frontend && npm run typecheck && npm run lint`
 - 前端构建：`cd frontend && npm run build`
 - 烟雾验证：`QZ_PASSWORD='<admin-password>' python3 scripts/smoke_test.py`
+- 回滚预检：`bash scripts/rollback_v2_1.sh --dry-run`
 - 容器：`docker compose up -d --build`

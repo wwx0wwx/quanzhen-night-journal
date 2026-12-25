@@ -87,67 +87,101 @@ pub struct NarrativeFormSpec {
     pub id: &'static str,
     pub label: &'static str,
     pub guidance: &'static str,
-    pub lord_policy: &'static str, // "absent" | "optional" | "present"
+    pub lord_policy: &'static str, // "absent" | "optional" | "present" | "mentioned"
     pub temp_offset: f64,
+    pub min_chars: usize,
+    pub max_chars: usize,
+    pub target_hint: &'static str,
 }
 
+/// Seven diary micro-forms with natural length breathing room (220 chars -> 3,400 chars).
 pub const NARRATIVE_FORMS: &[NarrativeFormSpec] = &[
     NarrativeFormSpec {
-        id: "field_record",
-        label: "外勤实录",
-        guidance: "写出门在外的一段具体差事或暗查路线：必须有空间移动、环境阻隔、细微判断与至少一名同行者/路人。参考《青石渡》的写实筋骨，重动作与线索，少内心抒情。",
+        id: "urgent_fragment",
+        label: "急夜残札",
+        guidance: "刚从雨夜、急差或险处脱身，灯油将尽，仓促记下数行防止忘却：短句残行、几乎零抒情，把最扎眼的一件异常与身体冷意留下即可。",
         lord_policy: "absent",
+        temp_offset: 0.05,
+        min_chars: 220,
+        max_chars: 720,
+        target_hint: "260–460 字",
+    },
+    NarrativeFormSpec {
+        id: "night_journal",
+        label: "常态夜记",
+        guidance: "经典全真夜记：写出门查访或府内外一段具体事件，有空间移动、具体物件、人物停顿与留白余味，不喊口号不总结。",
+        lord_policy: "optional",
         temp_offset: 0.0,
+        min_chars: 750,
+        max_chars: 1650,
+        target_hint: "850–1300 字",
     },
     NarrativeFormSpec {
-        id: "artifact_clue",
-        label: "物证旧档",
-        guidance: "围绕一件具体实物或旧纸张展开（封条、药方、账页、残信、旧兵刃、腰牌等）：仔细写它的破损、气味、年代与引发的一条推理或疑窦。",
-        lord_policy: "optional",
-        temp_offset: -0.03,
-    },
-    NarrativeFormSpec {
-        id: "street_watch",
-        label: "市井暗察",
-        guidance: "白天或黄昏的市井街巷视角（渡口、药铺、茶肆、书摊、铁匠铺、车马店）：旁观三教九流与细碎风声，用世俗烟火反衬影中人的克制与格格不入。",
+        id: "dossier_notes",
+        label: "勘验簿页",
+        guidance: "前半段极冷，像查案暗簿一样分条列明时辰、物证、口供破绽或脚印尺寸（可使用简短列表）；空一行后，末两三句才极轻地漏出一丝私人判断或烦闷。",
         lord_policy: "absent",
-        temp_offset: 0.04,
+        temp_offset: -0.04,
+        min_chars: 450,
+        max_chars: 1200,
+        target_hint: "520–850 字",
     },
     NarrativeFormSpec {
-        id: "dialogue_slice",
-        label: "克制对白",
-        guidance: "以一段极短、极有潜台词的对话撑起全篇：说话人都只说三分，话与话之间的停顿和手里的小动作才是真正的剧情。",
-        lord_policy: "present",
-        temp_offset: -0.02,
-    },
-    NarrativeFormSpec {
-        id: "march_fragment",
-        label: "行路断章",
-        guidance: "像刚从外头回来、还没洗尘时随手记下的几段片段，允许时间跳跃和简短收束，保留风尘感、疲惫与未说完的事，不要强行圆成鸡汤或工整散文。",
+        id: "copied_insert",
+        label: "夹页誊抄",
+        guidance: "在日记本里用 Markdown 引用块 `> ` 原样誊抄一段截获的密信、残账、当票或他人的短笺（允许引用块里出现他人口吻及“你”），引用结束后另起段落写全真极冷、克制的三两句私批。",
         lord_policy: "optional",
-        temp_offset: 0.06,
-    },
-    NarrativeFormSpec {
-        id: "npc_profile",
-        label: "旁人侧写",
-        guidance: "把镜头对准一名配角（老赵、小陆、姐姐、东市老陈、王府周管事、或新遇到的江湖人）：通过对方的一件反常举动或一句冷话，侧面照出当前局势和全真自己的位置。",
-        lord_policy: "absent",
         temp_offset: 0.02,
+        min_chars: 500,
+        max_chars: 1300,
+        target_hint: "600–950 字",
     },
     NarrativeFormSpec {
-        id: "idle_crevice",
-        label: "生活缝隙",
-        guidance: "今日无急差，写一点克制的生活气息与新鲜小事（不要重复胭脂/发簪/缝袖/糖水/新穗/野猫等旧桥段！请构思全新的生活物件与去处），末句带一点不被差遣的淡别扭即可。",
+        id: "quiet_night",
+        label: "无事清夜",
+        guidance: "刻意不推进任何阴谋主线，给长线连载留出气口：写磨刀、听雨、巷口收摊、补旧器物等寻常小事，严禁重复胭脂/发簪/缝袖/糖水/新穗/野猫等旧桥段，末句带一点极淡的自嘲或闲愁。",
         lord_policy: "mentioned",
         temp_offset: 0.07,
+        min_chars: 380,
+        max_chars: 1050,
+        target_hint: "450–750 字",
+    },
+    NarrativeFormSpec {
+        id: "dream_shard",
+        label: "惊梦碎笔",
+        guidance: "半夜惊醒，意识尚半浮半沉时匆匆记下的残梦：只抓一两帧童年学艺、邕州火光、渡口大雾或姐姐背影的碎意象，不要解释象征意义，写完即吹灯。",
+        lord_policy: "absent",
+        temp_offset: 0.08,
+        min_chars: 280,
+        max_chars: 850,
+        target_hint: "350–620 字",
+    },
+    NarrativeFormSpec {
+        id: "volume_climax",
+        label: "卷末长夜",
+        guidance: "一卷收束的暴风雨长夜：把前十几篇埋下的物证、暗桩异动、认知错位与人物张力集中推向一次不可逆转的局面转折。仍守第一人称克制声口，但允许写透、铺足细节与人物交锋。",
+        lord_policy: "present",
+        temp_offset: 0.0,
+        min_chars: 1350,
+        max_chars: 3400,
+        target_hint: "1650–2400 字",
     },
 ];
 
 pub fn find_form(id: &str) -> &'static NarrativeFormSpec {
+    // Backwards-compatible mapping from v2.1 form IDs.
+    let canonical = match id {
+        "field_record" | "npc_profile" | "street_watch" => "night_journal",
+        "artifact_clue" => "dossier_notes",
+        "dialogue_slice" => "copied_insert",
+        "march_fragment" => "urgent_fragment",
+        "idle_crevice" => "quiet_night",
+        other => other,
+    };
     NARRATIVE_FORMS
         .iter()
-        .find(|f| f.id == id)
-        .unwrap_or(&NARRATIVE_FORMS[0])
+        .find(|f| f.id == canonical)
+        .unwrap_or(&NARRATIVE_FORMS[1])
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -221,6 +255,35 @@ pub struct NpcEntry {
     pub last_seen_note: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InventoryItem {
+    pub name: String,
+    #[serde(default)]
+    pub condition: String,
+    #[serde(default)]
+    pub quantity: Option<i64>,
+    #[serde(default)]
+    pub origin_note: String,
+    #[serde(default = "default_carried")]
+    pub status: String, // carried | used | lost | given | damaged
+}
+
+fn default_carried() -> String {
+    "carried".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BodyMark {
+    pub area: String,
+    pub detail: String,
+    #[serde(default = "default_mild")]
+    pub severity: String, // mild | healing | chronic
+}
+
+fn default_mild() -> String {
+    "mild".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PhysicalState {
     #[serde(default)]
@@ -229,6 +292,14 @@ pub struct PhysicalState {
     pub carried_items: Vec<String>,
     #[serde(default)]
     pub mood_undercurrent: String,
+    #[serde(default)]
+    pub inventory: Vec<InventoryItem>,
+    #[serde(default)]
+    pub body_marks: Vec<BodyMark>,
+    #[serde(default)]
+    pub purse_note: String,
+    #[serde(default)]
+    pub attire_note: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -354,8 +425,12 @@ impl StoryLedger {
             ],
             physical_state: PhysicalState {
                 wound_note: "旧伤逢冬微紧，无大碍".to_string(),
-                carried_items: vec!["佩剑（旧穗）".to_string(), "怀中留半包已凉栗子".to_string()],
+                carried_items: vec!["佩剑（旧穗）".to_string(), "半张邕州旧档残纸".to_string()],
                 mood_undercurrent: "介意王爷缓派姐姐南行却不多解释，面上更冷更稳".to_string(),
+                inventory: default_quanzhen_inventory(),
+                body_marks: default_quanzhen_body_marks(),
+                purse_note: "囊中散碎银二两许、几枚铜钱".to_string(),
+                attire_note: "月白夹袄，袖口微磨，靴跟左偏".to_string(),
             },
             recent_episodes: vec![EpisodeRecord {
                 post_id: 123,
@@ -387,9 +462,27 @@ impl StoryLedger {
         }
     }
 
-    pub fn pick_next_turn(
+    pub fn ensure_v3_physical_seed(&mut self) {
+        if self.physical_state.inventory.is_empty() {
+            self.physical_state.inventory = default_quanzhen_inventory();
+        }
+        if self.physical_state.body_marks.is_empty() {
+            self.physical_state.body_marks = default_quanzhen_body_marks();
+        }
+        if self.physical_state.purse_note.trim().is_empty() {
+            self.physical_state.purse_note = "囊中散碎银二两许、几枚铜钱".to_string();
+        }
+        if self.physical_state.attire_note.trim().is_empty() {
+            self.physical_state.attire_note = "月白夹袄，靴跟左偏".to_string();
+        }
+    }
+
+    pub fn pick_next_turn_v3(
         &self,
         seed_material: &str,
+        force_volume_climax: bool,
+        allow_dream_shard: bool,
+        prefer_urgent: bool,
     ) -> (
         &'static NarrativeFormSpec,
         &'static OpeningHookSpec,
@@ -402,30 +495,47 @@ impl StoryLedger {
         let n2 = u64::from_be_bytes([d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15]]);
         let n3 = u64::from_be_bytes([d[16], d[17], d[18], d[19], d[20], d[21], d[22], d[23]]);
 
-        let recent_f: Vec<&str> = self
-            .recent_forms
-            .iter()
-            .rev()
-            .take(4)
-            .map(String::as_str)
-            .collect();
-        let allow_idle = self.posts_since_idle >= 8;
-        let mut form_pool: Vec<&'static NarrativeFormSpec> = NARRATIVE_FORMS
-            .iter()
-            .filter(|f| {
-                if f.id == "idle_crevice" && !allow_idle {
-                    return false;
-                }
-                !recent_f.contains(&f.id)
-            })
-            .collect();
-        if form_pool.is_empty() {
-            form_pool = NARRATIVE_FORMS
+        let chosen_form = if force_volume_climax {
+            find_form("volume_climax")
+        } else if allow_dream_shard && (n1 % 5 == 0) {
+            find_form("dream_shard")
+        } else if prefer_urgent
+            && !self
+                .recent_forms
+                .last()
+                .map(|s| s == "urgent_fragment")
+                .unwrap_or(false)
+        {
+            find_form("urgent_fragment")
+        } else {
+            let recent_f: Vec<&str> = self
+                .recent_forms
                 .iter()
-                .filter(|f| f.id != "idle_crevice" || allow_idle)
+                .rev()
+                .take(3)
+                .map(|s| find_form(s).id)
                 .collect();
-        }
-        let chosen_form = form_pool[(n1 as usize) % form_pool.len()];
+            let allow_quiet = self.posts_since_idle >= 6;
+            let mut pool: Vec<&'static NarrativeFormSpec> = NARRATIVE_FORMS
+                .iter()
+                .filter(|f| {
+                    if matches!(f.id, "volume_climax" | "dream_shard") {
+                        return false;
+                    }
+                    if f.id == "quiet_night" && !allow_quiet {
+                        return false;
+                    }
+                    !recent_f.contains(&f.id)
+                })
+                .collect();
+            if pool.is_empty() {
+                pool = NARRATIVE_FORMS
+                    .iter()
+                    .filter(|f| !matches!(f.id, "volume_climax" | "dream_shard"))
+                    .collect();
+            }
+            pool[(n1 as usize) % pool.len()]
+        };
 
         let recent_h: Vec<&str> = self
             .recent_opening_hooks
@@ -448,7 +558,7 @@ impl StoryLedger {
             .iter()
             .filter(|t| t.status == "active")
             .collect();
-        let focus_thread = if active.is_empty() {
+        let focus_thread = if chosen_form.id == "quiet_night" || active.is_empty() {
             None
         } else {
             let last_post_id = self.recent_episodes.last().map(|e| e.post_id);
@@ -460,7 +570,6 @@ impl StoryLedger {
             if candidates.is_empty() {
                 candidates = active;
             }
-            // Prefer least-touched active threads with slight seeded randomness.
             let min_touches = candidates.iter().map(|t| t.touches).min().unwrap_or(0);
             let freshest: Vec<&StoryThread> = candidates
                 .iter()
@@ -478,6 +587,17 @@ impl StoryLedger {
         (chosen_form, chosen_hook, focus_thread)
     }
 
+    pub fn pick_next_turn(
+        &self,
+        seed_material: &str,
+    ) -> (
+        &'static NarrativeFormSpec,
+        &'static OpeningHookSpec,
+        Option<&StoryThread>,
+    ) {
+        self.pick_next_turn_v3(seed_material, false, false, false)
+    }
+
     pub fn apply_episode(
         &mut self,
         post_id: i64,
@@ -492,7 +612,7 @@ impl StoryLedger {
         self.recent_opening_hooks.push(hook_id.to_string());
         trim_tail(&mut self.recent_opening_hooks, 5);
 
-        if form_id == "idle_crevice" {
+        if form_id == "idle_crevice" || form_id == "quiet_night" {
             self.posts_since_idle = 0;
         } else {
             self.posts_since_idle += 1;
@@ -598,10 +718,108 @@ impl StoryLedger {
         if !fact.physical_note.trim().is_empty() {
             self.physical_state.wound_note = fact.physical_note.trim().chars().take(60).collect();
         }
+        if !fact.wound_change.trim().is_empty() {
+            let w: String = fact.wound_change.trim().chars().take(60).collect();
+            self.physical_state.wound_note = w.clone();
+            if self.physical_state.body_marks.len() < 6 {
+                self.physical_state.body_marks.push(BodyMark {
+                    area: "近伤".to_string(),
+                    detail: w,
+                    severity: "healing".to_string(),
+                });
+            } else if let Some(last) = self.physical_state.body_marks.last_mut() {
+                last.detail = w;
+            }
+        }
         if !fact.mood_note.trim().is_empty() {
             self.physical_state.mood_undercurrent =
                 fact.mood_note.trim().chars().take(60).collect();
         }
+        // Apply inventory changes (cap carried items at 10).
+        for ch in &fact.inventory_changes {
+            let name = ch.item_name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            match ch.action.trim() {
+                "add" => {
+                    if let Some(existing) = self
+                        .physical_state
+                        .inventory
+                        .iter_mut()
+                        .find(|i| i.name == name)
+                    {
+                        existing.status = "carried".to_string();
+                        if !ch.detail.trim().is_empty() {
+                            existing.condition = ch.detail.trim().chars().take(36).collect();
+                        }
+                        if let Some(q) = existing.quantity.as_mut() {
+                            *q += 1;
+                        }
+                    } else if self
+                        .physical_state
+                        .inventory
+                        .iter()
+                        .filter(|i| i.status == "carried")
+                        .count()
+                        < 10
+                    {
+                        self.physical_state.inventory.push(InventoryItem {
+                            name: name.chars().take(24).collect(),
+                            condition: ch.detail.trim().chars().take(36).collect(),
+                            quantity: None,
+                            origin_note: format!("得于《{title}》"),
+                            status: "carried".to_string(),
+                        });
+                    }
+                }
+                "use" => {
+                    if let Some(existing) = self
+                        .physical_state
+                        .inventory
+                        .iter_mut()
+                        .find(|i| i.name.contains(name) || name.contains(i.name.as_str()))
+                    {
+                        if let Some(q) = existing.quantity.as_mut() {
+                            *q = (*q - 1).max(0);
+                            if *q == 0 {
+                                existing.status = "used".to_string();
+                            }
+                        } else {
+                            existing.status = "used".to_string();
+                        }
+                    }
+                }
+                "lose" | "give" | "damage" => {
+                    if let Some(existing) = self
+                        .physical_state
+                        .inventory
+                        .iter_mut()
+                        .find(|i| i.name.contains(name) || name.contains(i.name.as_str()))
+                    {
+                        existing.status = match ch.action.trim() {
+                            "lose" => "lost",
+                            "give" => "given",
+                            _ => "damaged",
+                        }
+                        .to_string();
+                        if !ch.detail.trim().is_empty() {
+                            existing.condition = ch.detail.trim().chars().take(36).collect();
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Keep concise legacy carried_items synced.
+        self.physical_state.carried_items = self
+            .physical_state
+            .inventory
+            .iter()
+            .filter(|i| i.status == "carried")
+            .take(8)
+            .map(|i| i.name.clone())
+            .collect();
     }
 
     pub fn format_compact_brief(&self, focus_thread: Option<&StoryThread>) -> String {
@@ -638,6 +856,51 @@ impl StoryLedger {
             lines.push(format!("可调动人物：{}", npcs.join("；")));
         }
         let phys = &self.physical_state;
+        let carried: Vec<String> = phys
+            .inventory
+            .iter()
+            .filter(|i| i.status == "carried" || i.status == "damaged")
+            .take(6)
+            .map(|i| {
+                let qty = i.quantity.map(|q| format!("(余{q})")).unwrap_or_default();
+                let cond = if i.condition.is_empty() {
+                    String::new()
+                } else {
+                    format!("·{}", i.condition)
+                };
+                format!("{}{}{}", i.name, qty, cond)
+            })
+            .collect();
+        if !carried.is_empty() {
+            lines.push(format!(
+                "随身物匣（不可凭空变出或忘掉）：{}",
+                carried.join("；")
+            ));
+        }
+        let marks: Vec<String> = phys
+            .body_marks
+            .iter()
+            .take(4)
+            .map(|m| format!("{}（{}）", m.area, m.detail))
+            .collect();
+        if !marks.is_empty() {
+            lines.push(format!("身体印记：{}", marks.join("；")));
+        }
+        if !phys.purse_note.is_empty() || !phys.attire_note.is_empty() {
+            lines.push(format!(
+                "衣候银钱：{} / {}",
+                if phys.attire_note.is_empty() {
+                    "常服"
+                } else {
+                    &phys.attire_note
+                },
+                if phys.purse_note.is_empty() {
+                    "银钱如常"
+                } else {
+                    &phys.purse_note
+                }
+            ));
+        }
         if !phys.wound_note.is_empty() || !phys.mood_undercurrent.is_empty() {
             lines.push(format!(
                 "当前状态：{}；心绪暗流：{}",
@@ -679,6 +942,10 @@ impl StoryLedger {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct EpisodePlan {
     #[serde(default)]
+    pub candidates: Vec<String>,
+    #[serde(default)]
+    pub chosen_index: usize,
+    #[serde(default)]
     pub title_candidates: Vec<String>,
     #[serde(default)]
     pub location: String,
@@ -698,6 +965,18 @@ pub struct EpisodePlan {
     pub beats: Vec<String>,
     #[serde(default)]
     pub avoid_cliches_this_episode: Vec<String>,
+    #[serde(default)]
+    pub misdirection_hint: String,
+    #[serde(default)]
+    pub subtle_reader_tell: String,
+    #[serde(default)]
+    pub callback_fact_id: Option<i64>,
+    #[serde(default)]
+    pub callback_old_quote: String,
+    #[serde(default)]
+    pub used_world_event_ids: Vec<i64>,
+    #[serde(default)]
+    pub clue_card_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -746,6 +1025,34 @@ pub struct NewThreadProposal {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct InventoryChange {
+    #[serde(default)]
+    pub action: String, // add | use | lose | damage | give
+    #[serde(default)]
+    pub item_name: String,
+    #[serde(default)]
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BeliefClaim {
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub claim: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct FactContradiction {
+    #[serde(default)]
+    pub fact_id: i64,
+    #[serde(default)]
+    pub new_truth: String,
+    #[serde(default)]
+    pub marginalia_note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ExtractedFact {
     #[serde(default)]
     pub what_happened: String,
@@ -768,7 +1075,74 @@ pub struct ExtractedFact {
     #[serde(default)]
     pub mood_note: String,
     #[serde(default)]
+    pub wound_change: String,
+    #[serde(default)]
+    pub inventory_changes: Vec<InventoryChange>,
+    #[serde(default)]
+    pub new_belief_claim: Option<BeliefClaim>,
+    #[serde(default)]
+    pub contradicted_fact: Option<FactContradiction>,
+    #[serde(default)]
+    pub clue_card_id: Option<String>,
+    #[serde(default)]
+    pub clue_status: Option<String>,
+    #[serde(default)]
     pub motifs: Vec<String>,
+}
+
+fn default_quanzhen_inventory() -> Vec<InventoryItem> {
+    vec![
+        InventoryItem {
+            name: "断穗佩剑".to_string(),
+            condition: "旧穗磨毛，锋刃常新".to_string(),
+            quantity: None,
+            origin_note: "常年随身".to_string(),
+            status: "carried".to_string(),
+        },
+        InventoryItem {
+            name: "半张邕州旧档残纸".to_string(),
+            condition: "角边焦脆，折于油纸内".to_string(),
+            quantity: None,
+            origin_note: "得于青石渡废砖窑".to_string(),
+            status: "carried".to_string(),
+        },
+        InventoryItem {
+            name: "安神丸".to_string(),
+            condition: "蜡封小丸，微苦".to_string(),
+            quantity: Some(3),
+            origin_note: "东市老陈所配".to_string(),
+            status: "carried".to_string(),
+        },
+        InventoryItem {
+            name: "靛蓝旧帕".to_string(),
+            condition: "边角洗得发白".to_string(),
+            quantity: None,
+            origin_note: "姐姐早年所留".to_string(),
+            status: "carried".to_string(),
+        },
+        InventoryItem {
+            name: "半枚邕州火漆印".to_string(),
+            condition: "缺左半角".to_string(),
+            quantity: None,
+            origin_note: "三年前旧事遗物".to_string(),
+            status: "carried".to_string(),
+        },
+    ]
+}
+
+fn default_quanzhen_body_marks() -> Vec<BodyMark> {
+    vec![
+        BodyMark {
+            area: "左肩旧冻伤".to_string(),
+            detail: "阴雨或深冬微紧发酸".to_string(),
+            severity: "chronic".to_string(),
+        },
+        BodyMark {
+            area: "右掌薄茧".to_string(),
+            detail: "常年握剑所致，虎口微粗".to_string(),
+            severity: "chronic".to_string(),
+        },
+    ]
 }
 
 /// Tolerantly extracts a JSON object from LLM text (handles markdown code fences or prose padding).

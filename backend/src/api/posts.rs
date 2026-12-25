@@ -1,5 +1,6 @@
 use crate::engine::digital_stamp::generate_digital_stamp;
 use crate::engine::orchestrator::has_qa_hard_fail;
+use crate::engine::world_dm::list_marginalia_for_post;
 use crate::models::{post_to_dict, row_to_post, row_to_task, GenerationTask, Post};
 use crate::response::{error, paginated, success};
 use crate::state::AppState;
@@ -450,7 +451,8 @@ async fn update_post(
             let _ = state.publisher.unpublish(&old_slug).await;
         }
         if post.status == "published" {
-            let _ = state.publisher.publish(&post).await;
+            let notes = list_marginalia_for_post(&state.pool, post.id);
+            let _ = state.publisher.publish_with_marginalia(&post, &notes).await;
         } else {
             let _ = state.publisher.unpublish(&post.slug).await;
         }
@@ -578,7 +580,8 @@ async fn publish_post(
     post.status = "publishing".to_string();
     post.updated_at = now;
 
-    let res = state.publisher.publish(&post).await;
+    let notes = list_marginalia_for_post(&state.pool, post.id);
+    let res = state.publisher.publish_with_marginalia(&post, &notes).await;
     if !res.success {
         if let Ok(c) = state.pool.get() {
             let _ = c.execute(
@@ -817,7 +820,8 @@ async fn revert_revision(
         );
     }
     if post.status == "published" {
-        let _ = state.publisher.publish(&post).await;
+        let notes = list_marginalia_for_post(&state.pool, post.id);
+        let _ = state.publisher.publish_with_marginalia(&post, &notes).await;
     }
     let task = load_task(&state, post.task_id);
     success(post_to_dict(&post, task.as_ref()))

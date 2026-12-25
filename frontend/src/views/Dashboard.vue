@@ -292,6 +292,118 @@
         </div>
       </div>
 
+      <div
+        v-if="worldState"
+        class="panel panel-pad stack"
+      >
+        <div class="split">
+          <div>
+            <div class="section-title">
+              {{ t('world.panelTitle') }}
+            </div>
+            <p
+              class="muted"
+              style="margin: 4px 0 0"
+            >
+              {{ worldState.volume?.title }} · {{ t('world.episodeProgress', { cur: worldState.volume?.episodes_in_volume || 0, max: worldState.volume?.target_episodes || 18 }) }} · {{ worldState.persona_arc?.arc_stage }}
+            </p>
+          </div>
+          <div class="button-row">
+            <span class="tag">{{ t('world.marginaliaCount', { n: (worldState.recent_marginalia || []).length }) }}</span>
+            <button
+              class="btn ghost btn-small"
+              type="button"
+              :disabled="worldBusy"
+              @click="syncWorldProbe"
+            >
+              {{ worldBusy ? t('common.busy') : t('world.syncProbe') }}
+            </button>
+          </div>
+        </div>
+
+        <div class="card-row">
+          <div class="metric">
+            <div class="muted">
+              {{ t('world.outpostsOnline') }}
+            </div>
+            <strong>{{ worldState.outposts?.online || 0 }} / {{ worldState.outposts?.total || 0 }}</strong>
+          </div>
+          <div class="metric">
+            <div class="muted">
+              {{ t('world.outpostsSilent') }}
+            </div>
+            <strong>{{ worldState.outposts?.silent || 0 }}</strong>
+          </div>
+          <div class="metric">
+            <div class="muted">
+              {{ t('world.outpostsDecommissioned') }}
+            </div>
+            <strong>{{ worldState.outposts?.decommissioned || 0 }}</strong>
+          </div>
+          <div class="metric">
+            <div class="muted">
+              {{ t('world.activeFacts') }}
+            </div>
+            <strong>{{ worldState.active_facts_count || 0 }}</strong>
+          </div>
+        </div>
+
+        <div
+          v-if="(worldState.outposts?.recent_events || []).length"
+          class="list"
+        >
+          <div
+            v-for="ev in (worldState.outposts?.recent_events || []).slice(0, 3)"
+            :key="ev.id"
+            class="list-item"
+          >
+            <div class="split">
+              <span>{{ ev.wuxia_signal }}</span>
+              <span
+                class="tag"
+                :class="ev.consumed_post_id ? 'tag-success' : 'tag-warning'"
+              >{{ ev.consumed_post_id ? t('world.eventConsumed') : t('world.eventPending') }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="stack">
+          <div class="muted">
+            {{ t('world.injectTitle') }}
+          </div>
+          <div class="button-row">
+            <select
+              v-model="stoneForm.kind"
+              style="max-width: 160px"
+            >
+              <option value="secret_edict">
+                {{ t('world.kindEdict') }}
+              </option>
+              <option value="street_rumor">
+                {{ t('world.kindRumor') }}
+              </option>
+              <option value="anonymous_note">
+                {{ t('world.kindNote') }}
+              </option>
+            </select>
+            <input
+              v-model.trim="stoneForm.content"
+              style="flex: 1; min-width: 200px"
+              maxlength="120"
+              :placeholder="t('world.injectPlaceholder')"
+            >
+            <button
+              class="btn primary btn-small"
+              type="button"
+              :disabled="worldBusy || !stoneForm.content"
+              @click="injectWorldStone"
+            >
+              {{ t('world.injectSubmit') }}
+            </button>
+          </div>
+        </div>
+      </div>
+
       <details class="panel collapsible-panel">
         <summary>
           <span>{{ t('dashboard.healthFold') }}</span>
@@ -459,6 +571,9 @@ const dismissBusy = ref(false)
 const signoffBusyId = ref(null)
 const blogProbe = reactive({ busy: false, done: false, reachable: false, reason: '' })
 const healthProbe = reactive({ busy: false, error: '' })
+const worldState = ref(null)
+const worldBusy = ref(false)
+const stoneForm = reactive({ kind: 'secret_edict', content: '' })
 
 const signoffTasks = computed(() =>
   (data.recent_tasks || []).filter((task) => task.status === 'waiting_human_signoff'),
@@ -690,6 +805,46 @@ async function probeHealth() {
   }
 }
 
+async function loadWorldState() {
+  try {
+    const res = await unwrap(api.get('/world/state'))
+    if (res && typeof res === 'object' && 'volume' in res) {
+      worldState.value = res
+    }
+  } catch {
+    worldState.value = null
+  }
+}
+
+async function syncWorldProbe() {
+  if (worldBusy.value) return
+  worldBusy.value = true
+  try {
+    const rep = await unwrap(api.post('/world/probe/sync'))
+    toast.success(t('world.syncSuccess', { total: rep?.total_nodes || 0, events: rep?.emitted_events || 0 }))
+    await loadWorldState()
+  } catch (error) {
+    toast.error(describeError(error))
+  } finally {
+    worldBusy.value = false
+  }
+}
+
+async function injectWorldStone() {
+  if (worldBusy.value || !stoneForm.content) return
+  worldBusy.value = true
+  try {
+    await unwrap(api.post('/world/inject', { kind: stoneForm.kind, content: stoneForm.content }))
+    stoneForm.content = ''
+    toast.success(t('world.injectSuccess'))
+    await loadWorldState()
+  } catch (error) {
+    toast.error(describeError(error))
+  } finally {
+    worldBusy.value = false
+  }
+}
+
 async function load(showLoading = !hasLoadedOnce.value) {
   if (showLoading) isLoading.value = true
   if (!hasLoadedOnce.value) loadError.value = ''
@@ -706,6 +861,7 @@ async function load(showLoading = !hasLoadedOnce.value) {
     Object.assign(health, { status: 'unknown', checks: {} }, healthResult)
     hasLoadedOnce.value = true
     loadError.value = ''
+    await loadWorldState()
   } catch (error) {
     loadError.value = describeError(error, t('dashboard.loadErrorFallback'))
   } finally {

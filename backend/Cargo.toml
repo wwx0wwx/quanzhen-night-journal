@@ -1,6 +1,6 @@
 [package]
 name = "quanzhen-core"
-version = "2.1.0"
+version = "3.0.0"
 edition = "2021"
 license = "MIT"
 description = "Quanzhen Night Journal - Rust core backend"

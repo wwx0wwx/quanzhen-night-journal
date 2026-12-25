@@ -10,10 +10,11 @@ use crate::engine::narrative::{
     NarrativePlanner, NarrativeState, NarrativeTaskCard, DEFAULT_POSTS_PER_WORLD_YEAR,
 };
 use crate::engine::notification::NotificationManager;
+use crate::engine::outpost_sensor::OutpostSensor;
 use crate::engine::persona::PersonaEngine;
 use crate::engine::prompt_builder::{
     build_critic_messages, build_fact_extractor_messages, build_planner_messages,
-    build_writer_messages,
+    build_volume_rollover_messages, build_writer_messages,
 };
 use crate::engine::publisher::HugoPublisher;
 use crate::engine::qa::QaEngine;
@@ -21,6 +22,9 @@ use crate::engine::story_ledger::{
     find_form, parse_json_object, CriticReview, EpisodePlan, ExtractedFact, StoryLedger,
 };
 use crate::engine::task_gate::TaskGate;
+use crate::engine::world_dm::{
+    inscribe_marginalia, record_belief_fact, DmSecretBible, MemoryFact, VolumeArc,
+};
 use crate::models::{
     build_publish_decision, row_to_post, row_to_task, Event, GenerationTask, Persona, Post,
 };
@@ -78,6 +82,7 @@ pub struct GenerationOrchestrator {
     pub llm: LlmAdapter,
     pub notifier: NotificationManager,
     pub publisher: HugoPublisher,
+    pub outpost_sensor: OutpostSensor,
     pub task_gate: TaskGate,
     pub disable_thinking_default: bool,
 }
@@ -277,6 +282,9 @@ impl GenerationOrchestrator {
 
         self.transition(task_id, "preparing_context", None, None, None)
             .await?;
+        // Non-fatal best-effort outpost book sync (vps.gp -> 一京五道) before preparing context.
+        let _ = self.outpost_sensor.poll_if_stale().await;
+
         let task_snapshot = self
             .get_task(task_id)?
             .ok_or_else(|| anyhow::anyhow!("task missing"))?;
@@ -285,13 +293,13 @@ impl GenerationOrchestrator {
             .build(&task_snapshot, event, persona)
             .await;
 
-        let real_llm = self.has_real_llm();
+        let has_dm_llm = self.resolve_dm_llm_config().is_some();
         let disable_thinking_init = self
             .config
             .get_bool("llm.disable_thinking", self.disable_thinking_default);
 
-        // Stage 1: Dynamic Planner (only when real LLM is configured).
-        let episode_plan: Option<EpisodePlan> = if real_llm {
+        // Stage 1: Dual-POV DM Director (uses world.dm_* override if configured, else main llm.*).
+        let episode_plan: Option<EpisodePlan> = if has_dm_llm {
             self.run_planner(task_id, &context, disable_thinking_init)
                 .await
         } else {
@@ -349,14 +357,19 @@ impl GenerationOrchestrator {
             }),
         );
 
-        // Adaptive token budget for thinking models!
-        let mut max_tokens = self
+        // Adaptive token budget for thinking models & volume climax chapters!
+        let base_max_tokens = self
             .config
             .get("llm.max_tokens", "2400")
             .ok()
             .and_then(|s| s.trim().parse::<i64>().ok())
             .filter(|&v| v > 0)
             .unwrap_or(2400);
+        let mut max_tokens = if context.chosen_form_id == "volume_climax" {
+            base_max_tokens.max(3600)
+        } else {
+            base_max_tokens
+        };
         let mut disable_thinking = disable_thinking_init;
         let form_temp_offset = find_form(&context.chosen_form_id).temp_offset;
         let mut prompt = base_prompt.clone();
@@ -471,7 +484,10 @@ impl GenerationOrchestrator {
 
             self.transition(task_id, "qa_checking", None, None, None)
                 .await?;
-            let qa_result = self.qa.check(&content, persona.id).await;
+            let qa_result = self
+                .qa
+                .check_with_form(&content, persona.id, Some(&context.chosen_form_id))
+                .await;
             {
                 let conn = self.pool.get()?;
                 conn.execute(
@@ -484,8 +500,12 @@ impl GenerationOrchestrator {
                 "qa_completed",
                 json!({
                     "attempt": retry_count + 1,
+                    "form": context.chosen_form_id,
                     "passed": qa_result.get("passed"),
                     "risk_level": qa_result.get("risk_level"),
+                    "length_ok": qa_result.get("length_ok"),
+                    "modern_ok": qa_result.get("modern_ok"),
+                    "modern_hits": qa_result.get("modern_hits"),
                     "duplicate_ok": qa_result.get("duplicate_ok"),
                     "duplicate_method": qa_result.get("duplicate_method"),
                     "duplicate_post_id": qa_result.get("duplicate_post_id"),
@@ -540,6 +560,8 @@ impl GenerationOrchestrator {
                     "pending_review",
                     Some("waiting_human_signoff"),
                     None,
+                    None,
+                    None,
                 )?;
                 self.set_task_post_id(task_id, draft.id);
                 self.append_trace(
@@ -557,14 +579,16 @@ impl GenerationOrchestrator {
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
             {
-                // Stage 3: Literary Critic (max 1 targeted polish when real LLM is active).
-                if real_llm && !critic_polished && retry_count < max_retries {
+                // Stage 3: Form-aware Literary Critic (max 1 targeted polish when real LLM is active).
+                if has_dm_llm && !critic_polished && retry_count < max_retries {
                     if let Some(review) = self
                         .run_critic(
                             task_id,
                             &content,
+                            &context.chosen_form_id,
                             episode_plan.as_ref(),
                             &context.ledger.cooldown_motifs,
+                            context.zero_modern_words,
                             disable_thinking,
                         )
                         .await
@@ -593,6 +617,8 @@ impl GenerationOrchestrator {
                     persona,
                     "pending_review",
                     Some("qa_circuit_open"),
+                    None,
+                    None,
                     None,
                 )?;
                 self.set_task_post_id(task_id, draft.id);
@@ -626,8 +652,23 @@ impl GenerationOrchestrator {
 
         self.transition(task_id, "ready_to_publish", None, None, None)
             .await?;
-        let mut post =
-            self.create_post(task_id, &final_content, persona, "approved", None, None)?;
+        let form_label = find_form(&context.chosen_form_id).label;
+        let rich_tags = vec![
+            persona.name.clone(),
+            context.dm_bible.current_volume.title.clone(),
+            context.temporal.solar_term.clone(),
+            form_label.to_string(),
+        ];
+        let mut post = self.create_post(
+            task_id,
+            &final_content,
+            persona,
+            "approved",
+            None,
+            None,
+            Some(&rich_tags),
+            Some(&context.dm_bible.current_volume.title),
+        )?;
         self.set_task_post_id(task_id, post.id);
         self.append_trace(
             task_id,
@@ -682,19 +723,52 @@ impl GenerationOrchestrator {
             .transition(task_id, "published", None, None, None)
             .await?;
 
-        // Stage 4: Structured Fact Extraction + StoryLedger evolution.
-        let extracted_fact = if real_llm {
+        // Mark woven outpost/admin world events as consumed.
+        let consumed_event_ids: Vec<i64> = episode_plan
+            .as_ref()
+            .map(|p| p.used_world_event_ids.clone())
+            .filter(|ids| !ids.is_empty())
+            .unwrap_or_else(|| {
+                context
+                    .world_events
+                    .iter()
+                    .filter(|e| e.severity >= 5)
+                    .take(1)
+                    .map(|e| e.id)
+                    .collect()
+            });
+        let had_world_event = !consumed_event_ids.is_empty();
+        if had_world_event {
+            self.outpost_sensor
+                .mark_consumed(&consumed_event_ids, post.id);
+        }
+
+        // Stage 4: Structured Fact, Inventory, Belief & Marginalia Extraction + StoryLedger evolution.
+        let inv_names: Vec<String> = context
+            .ledger
+            .physical_state
+            .inventory
+            .iter()
+            .filter(|i| i.status == "carried")
+            .map(|i| i.name.clone())
+            .collect();
+        let extracted_fact = if has_dm_llm {
             self.run_fact_extractor(
                 task_id,
                 &post.title,
                 &post.content_markdown,
                 &context.ledger.active_threads,
+                &inv_names,
+                &context.active_facts,
                 disable_thinking,
             )
             .await
         } else {
             None
         };
+
+        let mut clue_card_id = episode_plan.as_ref().and_then(|p| p.clue_card_id.clone());
+        let mut clue_status: Option<String> = None;
 
         if let Some(ref fact) = extracted_fact {
             let _ = self
@@ -715,6 +789,63 @@ impl GenerationOrchestrator {
                 Some("narrative"),
                 Some(false),
             );
+            if fact.clue_card_id.is_some() {
+                clue_card_id = fact.clue_card_id.clone();
+            }
+            clue_status = fact.clue_status.clone();
+
+            // Record Quanzhen's new belief claim into bi-temporal memory_facts.
+            if let Some(ref bc) = fact.new_belief_claim {
+                if !bc.subject.trim().is_empty() && !bc.claim.trim().is_empty() {
+                    let _ = record_belief_fact(
+                        &self.pool,
+                        persona.id,
+                        post.id,
+                        &post.title,
+                        &bc.subject,
+                        &bc.claim,
+                    );
+                }
+            }
+
+            // 「纸背补记」: if this post genuinely overturned an older belief, inscribe a marginalia note onto the older post!
+            if self.config.get_bool("world.marginalia_enabled", true) {
+                if let Some(ref cf) = fact.contradicted_fact {
+                    if cf.fact_id > 0 && !cf.marginalia_note.trim().is_empty() {
+                        let inscribed_date = format!(
+                            "{}·{}",
+                            context.temporal.season, context.temporal.solar_term
+                        );
+                        if let Ok(Some((target_post_id, all_notes))) = inscribe_marginalia(
+                            &self.pool,
+                            cf.fact_id,
+                            post.id,
+                            &post.title,
+                            &inscribed_date,
+                            &cf.new_truth,
+                            &cf.marginalia_note,
+                        ) {
+                            if let Ok(Some(old_post)) = self.get_post(target_post_id) {
+                                if old_post.status == "published" {
+                                    let _ = self
+                                        .publisher
+                                        .publish_with_marginalia(&old_post, &all_notes)
+                                        .await;
+                                    self.append_trace(
+                                        task_id,
+                                        "marginalia_inscribed",
+                                        json!({
+                                            "target_post_id": target_post_id,
+                                            "fact_id": cf.fact_id,
+                                            "note": cf.marginalia_note,
+                                        }),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         } else {
             let narrative_val = context
                 .narrative_card
@@ -748,6 +879,51 @@ impl GenerationOrchestrator {
                 Some(false),
             );
         }
+
+        // Advance DM Secret Bible (episode counter, clue card status, emotional dynamics, and volume rollover).
+        let mut next_bible = context.dm_bible.clone();
+        next_bible.advance_after_publish(
+            &context.chosen_form_id,
+            clue_card_id.as_deref(),
+            clue_status.as_deref(),
+            had_world_event,
+        );
+        if context.chosen_form_id == "volume_climax" {
+            let aftermath = extracted_fact
+                .as_ref()
+                .map(|f| f.what_happened.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&post.summary);
+            let next_vol_num = next_bible.current_volume.volume_number + 1;
+            let generated_vol = if has_dm_llm {
+                self.run_volume_rollover(
+                    task_id,
+                    &next_bible.current_volume.title,
+                    aftermath,
+                    next_vol_num,
+                    disable_thinking,
+                )
+                .await
+            } else {
+                None
+            };
+            next_bible.rollover_volume(aftermath, generated_vol);
+            self.append_trace(
+                task_id,
+                "volume_rolled_over",
+                json!({
+                    "new_volume_number": next_bible.current_volume.volume_number,
+                    "new_volume_title": next_bible.current_volume.title,
+                }),
+            );
+        }
+        let _ = self.config.set(
+            &DmSecretBible::state_key(persona.id),
+            Some(&next_bible.to_json()),
+            Some("narrative"),
+            Some(false),
+        );
+
         let _ = self
             .advance_narrative(persona.id, context.narrative_card.as_ref(), &post, task_id)
             .await;
@@ -758,16 +934,65 @@ impl GenerationOrchestrator {
                 "post_id": post.id,
                 "persona_id": persona.id,
                 "structured_fact": extracted_fact.is_some(),
+                "consumed_world_events": consumed_event_ids,
+                "volume_number": next_bible.current_volume.volume_number,
+                "volume_episode": next_bible.current_volume.episodes_in_volume,
             }),
         );
         Ok(published_task)
     }
 
-    fn has_real_llm(&self) -> bool {
+    /// Resolves dedicated `world.dm_*` LLM config when all three fields are populated,
+    /// otherwise cleanly reuses the primary `llm.*` configuration.
+    pub fn resolve_dm_llm_config(&self) -> Option<(String, String, String)> {
+        let dm_url = self.config.get("world.dm_base_url", "").unwrap_or_default();
+        let dm_key = self.config.get("world.dm_api_key", "").unwrap_or_default();
+        let dm_model = self.config.get("world.dm_model_id", "").unwrap_or_default();
+        if !dm_url.trim().is_empty() && !dm_key.trim().is_empty() && !dm_model.trim().is_empty() {
+            return Some((dm_url, dm_key, dm_model));
+        }
         let base_url = self.config.get("llm.base_url", "").unwrap_or_default();
         let api_key = self.config.get("llm.api_key", "").unwrap_or_default();
         let model_id = self.config.get("llm.model_id", "").unwrap_or_default();
-        !base_url.trim().is_empty() && !api_key.trim().is_empty() && !model_id.trim().is_empty()
+        if !base_url.trim().is_empty() && !api_key.trim().is_empty() && !model_id.trim().is_empty()
+        {
+            return Some((base_url, api_key, model_id));
+        }
+        None
+    }
+
+    async fn run_volume_rollover(
+        &self,
+        task_id: i64,
+        old_title: &str,
+        aftermath: &str,
+        next_volume_number: i64,
+        disable_thinking: bool,
+    ) -> Option<VolumeArc> {
+        let (base_url, api_key, model_id) = self.resolve_dm_llm_config()?;
+        let msgs = build_volume_rollover_messages(old_title, aftermath, next_volume_number);
+        let (raw, usage, latency) = self
+            .llm
+            .chat(
+                &base_url,
+                &api_key,
+                &model_id,
+                &msgs,
+                0.85,
+                1100,
+                disable_thinking,
+            )
+            .await
+            .ok()?;
+        let _ = self.cost.record(
+            Some(task_id),
+            "dm_rollover",
+            &model_id,
+            usage.prompt_tokens,
+            usage.completion_tokens,
+            latency,
+        );
+        parse_json_object::<VolumeArc>(&raw)
     }
 
     async fn run_planner(
@@ -776,9 +1001,7 @@ impl GenerationOrchestrator {
         ctx: &crate::engine::prompt_builder::GenerationContext,
         disable_thinking: bool,
     ) -> Option<EpisodePlan> {
-        let base_url = self.config.get("llm.base_url", "").ok()?;
-        let api_key = self.config.get("llm.api_key", "").ok()?;
-        let model_id = self.config.get("llm.model_id", "").ok()?;
+        let (base_url, api_key, model_id) = self.resolve_dm_llm_config()?;
         let msgs = build_planner_messages(ctx);
         let sampling = SamplingOptions {
             temperature: 0.9,
@@ -793,7 +1016,7 @@ impl GenerationOrchestrator {
                 &model_id,
                 &msgs,
                 sampling,
-                1000,
+                1400,
                 disable_thinking,
             )
             .await
@@ -810,7 +1033,7 @@ impl GenerationOrchestrator {
         };
         let _ = self.cost.record(
             Some(task_id),
-            "planner",
+            "dm_director",
             &model_id,
             usage.prompt_tokens,
             usage.completion_tokens,
@@ -823,24 +1046,26 @@ impl GenerationOrchestrator {
             json!({
                 "ok": parsed.is_some(),
                 "latency_ms": latency,
+                "model_id": model_id,
                 "plan": parsed,
             }),
         );
         parsed
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_critic(
         &self,
         task_id: i64,
         draft: &str,
+        form_id: &str,
         plan: Option<&EpisodePlan>,
         cooldown_motifs: &[String],
+        zero_modern_words: bool,
         disable_thinking: bool,
     ) -> Option<CriticReview> {
-        let base_url = self.config.get("llm.base_url", "").ok()?;
-        let api_key = self.config.get("llm.api_key", "").ok()?;
-        let model_id = self.config.get("llm.model_id", "").ok()?;
-        let msgs = build_critic_messages(draft, plan, cooldown_motifs);
+        let (base_url, api_key, model_id) = self.resolve_dm_llm_config()?;
+        let msgs = build_critic_messages(draft, form_id, plan, cooldown_motifs, zero_modern_words);
         let (raw, usage, latency) = match self
             .llm
             .chat(
@@ -882,18 +1107,25 @@ impl GenerationOrchestrator {
         parsed
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_fact_extractor(
         &self,
         task_id: i64,
         title: &str,
         content: &str,
         active_threads: &[crate::engine::story_ledger::StoryThread],
+        current_inventory: &[String],
+        active_facts: &[MemoryFact],
         disable_thinking: bool,
     ) -> Option<ExtractedFact> {
-        let base_url = self.config.get("llm.base_url", "").ok()?;
-        let api_key = self.config.get("llm.api_key", "").ok()?;
-        let model_id = self.config.get("llm.model_id", "").ok()?;
-        let msgs = build_fact_extractor_messages(title, content, active_threads);
+        let (base_url, api_key, model_id) = self.resolve_dm_llm_config()?;
+        let msgs = build_fact_extractor_messages(
+            title,
+            content,
+            active_threads,
+            current_inventory,
+            active_facts,
+        );
         let (raw, usage, latency) = match self
             .llm
             .chat(
@@ -902,7 +1134,7 @@ impl GenerationOrchestrator {
                 &model_id,
                 &msgs,
                 0.2,
-                700,
+                900,
                 disable_thinking,
             )
             .await
@@ -1339,6 +1571,7 @@ impl GenerationOrchestrator {
         Ok(updated)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn create_post(
         &self,
         task_id: i64,
@@ -1347,6 +1580,8 @@ impl GenerationOrchestrator {
         status: &str,
         reason: Option<&str>,
         human_approved: Option<bool>,
+        custom_tags: Option<&[String]>,
+        series_title: Option<&str>,
     ) -> Result<Post> {
         let now = utcnow_iso();
         let site_title = self
@@ -1384,11 +1619,17 @@ impl GenerationOrchestrator {
                 s
             }
         };
-        let fm = json!({
-            "categories": ["night-journal"],
-            "tags": [persona.name, "夜札"],
-            "author": persona.name,
-        });
+        let tags: Vec<String> = custom_tags
+            .map(|t| t.iter().filter(|s| !s.trim().is_empty()).cloned().collect())
+            .unwrap_or_else(|| vec![persona.name.clone(), "夜札".to_string()]);
+        let mut fm = serde_json::Map::new();
+        fm.insert("categories".into(), json!(["night-journal"]));
+        fm.insert("tags".into(), json!(tags));
+        fm.insert("author".into(), json!(persona.name));
+        if let Some(series) = series_title.map(str::trim).filter(|s| !s.is_empty()) {
+            fm.insert("series".into(), json!([series]));
+        }
+        let fm = Value::Object(fm);
         let stamp = generate_digital_stamp(content, &persona.name);
         let conn = self.pool.get()?;
         conn.execute(
@@ -1646,6 +1887,7 @@ pub fn has_qa_hard_fail(qa: &Value) -> bool {
         "title_ok",
         "opening_ok",
         "cliche_ok",
+        "modern_ok",
         "length_ok",
     ] {
         if qa.get(key).and_then(Value::as_bool) == Some(false) {
@@ -1708,6 +1950,22 @@ pub fn qa_rewrite_failure(qa: &Value) -> (String, &'static str) {
                 .unwrap_or("wuxia cliche overuse")
                 .to_string(),
             "cliche_overuse",
+        );
+    }
+    if qa.get("modern_ok").and_then(Value::as_bool) == Some(false) {
+        let hits = qa
+            .get("modern_hits")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("、")
+            })
+            .unwrap_or_default();
+        return (
+            format!("modern_words_detected: {hits}"),
+            "modern_words_detected",
         );
     }
     if qa.get("length_ok").and_then(Value::as_bool) == Some(false) {
@@ -1786,6 +2044,12 @@ fn build_rewrite_prompt(base_prompt: &str, content: &str, qa_result: &Value) -> 
             if !r.trim().is_empty() {
                 issues.push(format!("{reason_key}:{r}"));
             }
+        }
+    }
+    if let Some(hits) = qa_result.get("modern_hits").and_then(Value::as_array) {
+        let list: Vec<&str> = hits.iter().filter_map(Value::as_str).collect();
+        if !list.is_empty() {
+            issues.push(format!("modern_words_detected:{}", list.join("、")));
         }
     }
     let issue_str = if issues.is_empty() {

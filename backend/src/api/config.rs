@@ -140,7 +140,7 @@ async fn update_config(
 
     if changed_keys
         .iter()
-        .any(|k| k.starts_with("schedule.") || k.starts_with("backup."))
+        .any(|k| k.starts_with("schedule.") || k.starts_with("backup.") || k.starts_with("world."))
     {
         state.scheduler.reload();
     }
@@ -247,15 +247,22 @@ async fn test_llm(
     }
     let api_key = if payload.api_key == "******" {
         let saved_url = state.config.get("llm.base_url", "").unwrap_or_default();
-        if saved_url.trim().is_empty() || !urls_same_origin(&payload.base_url, &saved_url) {
+        let dm_url = state
+            .config
+            .get("world.dm_base_url", "")
+            .unwrap_or_default();
+        if !dm_url.trim().is_empty() && urls_same_origin(&payload.base_url, &dm_url) {
+            state.config.get("world.dm_api_key", "").unwrap_or_default()
+        } else if !saved_url.trim().is_empty() && urls_same_origin(&payload.base_url, &saved_url) {
+            state.config.get("llm.api_key", "").unwrap_or_default()
+        } else {
             return error(
                 StatusCode::BAD_REQUEST,
                 1001,
-                "masked api_key can only be tested against the saved LLM origin",
+                "masked api_key can only be tested against the saved LLM or DM origin",
                 None,
             );
         }
-        state.config.get("llm.api_key", "").unwrap_or_default()
     } else {
         payload.api_key
     };

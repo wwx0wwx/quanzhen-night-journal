@@ -436,3 +436,72 @@ BEGIN UPDATE posts SET updated_at = datetime('now') WHERE id = NEW.id; END;
 CREATE TRIGGER IF NOT EXISTS trg_config_updated
 AFTER UPDATE ON system_config
 BEGIN UPDATE system_config SET updated_at = datetime('now') WHERE key = NEW.key; END;
+
+-- ============================================================
+-- v3.0.0: 一京五道暗桩户口簿、世界事件、双时间轴事实、纸背补记
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS world_outposts (
+    node_id          INTEGER PRIMARY KEY,
+    raw_name         TEXT    NOT NULL DEFAULT '',
+    country          TEXT    NOT NULL DEFAULT '',
+    node_group       TEXT    NOT NULL DEFAULT 'OUT',
+    circuit          TEXT    NOT NULL DEFAULT '',
+    codename         TEXT    NOT NULL DEFAULT '',
+    keeper_note      TEXT    NOT NULL DEFAULT '',
+    status           TEXT    NOT NULL DEFAULT 'online',
+    first_seen_at    TEXT    NOT NULL,
+    last_seen_at     TEXT    NOT NULL,
+    last_online_at   TEXT,
+    last_uptime_secs INTEGER NOT NULL DEFAULT 0,
+    last_expires_in  INTEGER,
+    miss_count       INTEGER NOT NULL DEFAULT 0,
+    last_event_at    TEXT
+);
+
+CREATE TABLE IF NOT EXISTS world_events (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    source           TEXT    NOT NULL DEFAULT 'outpost',
+    event_kind       TEXT    NOT NULL DEFAULT '',
+    circuit          TEXT    NOT NULL DEFAULT '',
+    outpost_node_id  INTEGER,
+    codename         TEXT    NOT NULL DEFAULT '',
+    wuxia_signal     TEXT    NOT NULL,
+    severity         INTEGER NOT NULL DEFAULT 1,
+    consumed_post_id INTEGER,
+    created_at       TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_world_events_unconsumed
+    ON world_events (consumed_post_id, severity DESC, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS memory_facts (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    persona_id         INTEGER NOT NULL,
+    source_post_id     INTEGER NOT NULL,
+    source_post_title  TEXT    NOT NULL DEFAULT '',
+    subject            TEXT    NOT NULL,
+    claim              TEXT    NOT NULL,
+    status             TEXT    NOT NULL DEFAULT 'active',
+    superseded_by_post INTEGER,
+    superseded_note    TEXT,
+    marginalia_written INTEGER NOT NULL DEFAULT 0,
+    created_at         TEXT    NOT NULL,
+    superseded_at      TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_facts_persona_status
+    ON memory_facts (persona_id, status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS post_marginalia (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    target_post_id  INTEGER NOT NULL,
+    from_post_id    INTEGER NOT NULL,
+    from_post_title TEXT    NOT NULL DEFAULT '',
+    inscribed_date  TEXT    NOT NULL,
+    note            TEXT    NOT NULL,
+    created_at      TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_post_marginalia_target
+    ON post_marginalia (target_post_id, id ASC);

@@ -866,6 +866,47 @@ export default {
       placeholder: "15",
       help: "约 15 篇 ≈ 1 个世界年。按每日一篇，3–5 个月真实发文 ≈ 6–10 年影中年华。",
     },
+    'qa.zero_modern_words': {
+      label: "零现代词校验",
+      help: "开启后禁止正文出现任何现代科技、服务器或现代器具词汇，保证纯粹古典语境。",
+    },
+    'world.probe_enabled': {
+      label: "启用暗桩监控",
+      help: "定期拉取探针节点状态并转译为“一京五道”暗桩动态（严格零现代词）。",
+    },
+    'world.probe_url': {
+      label: "探针接口地址",
+      placeholder: "https://vps.gp/api/nodes",
+      help: "兼容 Komari 公开节点列表 JSON 接口。",
+    },
+    'world.probe_poll_minutes': {
+      label: "暗桩巡检间隔（分钟）",
+      placeholder: "30",
+      help: "范围 5 到 1440 分钟。",
+    },
+    'world.marginalia_enabled': {
+      label: "启用纸背补记",
+      help: "当新夜记推翻历史旧判断时，自动在旧文章底部追加淡墨批注并重新构建。",
+    },
+    'world.allow_story_rest': {
+      label: "允许剧情休笔",
+      help: "开启后，当 DM 安排休笔时，定时任务可跳过 1–2 日以模拟奔波或养伤。",
+    },
+    'world.dm_base_url': {
+      label: "DM 模型地址（可选）",
+      placeholder: "留空则复用主 LLM 配置",
+      help: "可为幕后 DM、审稿与事实提取单独指定异构模型；三项留空时自动复用大脑接入。",
+    },
+    'world.dm_api_key': {
+      label: "DM 模型密钥（可选）",
+      placeholder: "sk-...",
+      help: "保留 ****** 表示不修改当前密钥。",
+    },
+    'world.dm_model_id': {
+      label: "DM 模型名称（可选）",
+      placeholder: "例如：deepseek-reasoner",
+      help: "留空则复用主 LLM 模型名称。",
+    },
     'qa.max_length': {
       label: "最大长度",
       placeholder: "5000",
@@ -1044,6 +1085,10 @@ export default {
       backup: { title: '自动备份', description: '按计划保存数据库快照，并自动清理旧的自动备份。' },
       quality: { title: '质量策略', description: '控制正文长度、重试次数与质量过滤规则。' },
       advanced: { title: '高级配置', description: '较少改动的运行控制项，默认折叠。' },
+      world: {
+        title: '世界引擎与暗桩',
+        description: '配置双视角 DM 模型覆盖、vps.gp 暗桩户口簿监控、纸背补记与剧情休笔。',
+      },
     },
   },
   toast: {
@@ -1115,5 +1160,25 @@ export default {
   theme: {
     toLight: '切换浅色',
     toDark: '切换深色',
+  },
+  world: {
+    panelTitle: '世界引擎与暗桩',
+    episodeProgress: '第 {cur} / {max} 篇',
+    marginaliaCount: '纸背补记 {n} 处',
+    syncProbe: '立即巡检暗桩',
+    syncSuccess: '暗桩巡检完成：共 {total} 处，新变动 {events} 条',
+    outpostsOnline: '在线暗桩',
+    outpostsSilent: '失联暗桩',
+    outpostsDecommissioned: '撤桩烧账',
+    activeFacts: '待印证旧断',
+    eventConsumed: '已入夜记',
+    eventPending: '待发酵',
+    injectTitle: '投石入水（向幕后 DM 投放一句 120 字内的密令/风闻）',
+    kindEdict: '王府密令',
+    kindRumor: '茶楼风闻',
+    kindNote: '门缝残笺',
+    injectPlaceholder: '例如：东市药铺掌柜昨夜托人带话，南路似有新来客',
+    injectSubmit: '投入江湖',
+    injectSuccess: '已投入《暗簿》，将由 DM 择机化入夜记',
   },
 }

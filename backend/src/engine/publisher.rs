@@ -1,4 +1,5 @@
 use crate::config::Settings;
+use crate::engine::world_dm::PostMarginalia;
 use crate::metrics::Metrics;
 use crate::models::Post;
 use crate::utils::{is_generic_title, json_loads_or, normalize_title, utcnow_nanos};
@@ -75,6 +76,15 @@ impl HugoPublisher {
 
     /// Atomic publish with unique monotonic build signal AND rollback on build failure/timeout!
     pub async fn publish(&self, post: &Post) -> PublishResult {
+        self.publish_with_marginalia(post, &[]).await
+    }
+
+    /// Renders pure-Markdown「纸背补记」marginalia notes at the bottom of the post without mutating `posts.content_markdown`.
+    pub async fn publish_with_marginalia(
+        &self,
+        post: &Post,
+        marginalia: &[PostMarginalia],
+    ) -> PublishResult {
         let _guard = self.lock.lock().await;
         let posts_dir = self.settings.hugo_post_dir();
         if let Err(e) = fs::create_dir_all(&posts_dir) {
@@ -96,7 +106,7 @@ impl HugoPublisher {
         let filepath = posts_dir.join(format!("{safe_slug}.md"));
         let prev_bytes = fs::read(&filepath).ok();
 
-        let markdown = render_hugo_markdown(post);
+        let markdown = render_hugo_markdown_with_marginalia(post, marginalia);
         let tmp_path = posts_dir.join(format!(".{safe_slug}.{}.tmp", Uuid::new_v4()));
         if let Err(e) = fs::write(&tmp_path, markdown.as_bytes()) {
             return PublishResult {
@@ -248,6 +258,10 @@ pub fn sanitize_filename_slug(slug: &str) -> String {
 }
 
 pub fn render_hugo_markdown(post: &Post) -> String {
+    render_hugo_markdown_with_marginalia(post, &[])
+}
+
+pub fn render_hugo_markdown_with_marginalia(post: &Post, marginalia: &[PostMarginalia]) -> String {
     let mut front: serde_json::Map<String, Value> =
         match json_loads_or::<Value>(&post.front_matter, json!({})) {
             Value::Object(m) => m,
@@ -269,6 +283,19 @@ pub fn render_hugo_markdown(post: &Post) -> String {
     lines.push("---".to_string());
     lines.push(String::new());
     lines.push(render_body(post));
+
+    if !marginalia.is_empty() {
+        lines.push(String::new());
+        lines.push("---".to_string());
+        for m in marginalia {
+            let clean_note = m.note.trim().replace('\n', "\n> ");
+            lines.push(String::new());
+            lines.push(format!("> **纸背补记 · {}**", m.inscribed_date.trim()));
+            lines.push(">".to_string());
+            lines.push(format!("> {clean_note}"));
+        }
+    }
+
     format!("{}\n", lines.join("\n").trim())
 }
 

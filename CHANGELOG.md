@@ -2,6 +2,38 @@
 
 本文件记录全真夜记各版本的主要变更。
 
+## [3.0.0] - 2026-12-25
+
+### Added — Living World, Dual-POV DM Engine & Diary Soul
+- **《风起陇西 × 琅琊榜 × 聂隐娘》世界圣经与双视角 DM 引擎（`world_dm.rs`）**：
+  - 将创作系统彻底拆分为《暗簿》（DM 上帝视角：卷宗大纲、隐藏真相、NPC 表里立场、线索卡）与《明账》（Writer 第一人称视角：仅获亲历表象与误读空间，绝不剧透幕后真相），自然产生“不可靠叙述者 × 读者上帝视角”的剧本杀式张力；
+  - 默认预置第一卷《青石暗渡》（8 张线索卡，承接历史 `#123/#124/#125` 剧情），卷末高潮结束后自动归档余波并滚动开启下一卷；
+  - 支持 `world.dm_base_url` / `world.dm_api_key` / `world.dm_model_id` 独立异构 DM 模型覆盖（留空自动复用主 LLM 配置）。
+- **`vps.gp` 「一京五道」暗桩户口簿与零现代词差分传感器（`outpost_sensor.rs`）**：
+  - 兼容 Komari 公开节点列表 JSON（安全处理离线节点 `metrics: null`），将真实节点按地区映射至「京畿九坊 / 东海泊道 / 西域商道 / 关外朔漠 / 南疆瘴道」；
+  - 持久化绑定古典店铺代号与守桩人笔迹微档案，仅检测真实状态差分（失联 / 恢复 / 骤忙 / 租契将满 / 新辟暗桩），连续 3 次失踪触发 **「撤桩烧账」** 无声悼词（severity 5）；
+  - 强制经过 `check_modern_words` + ASCII 拦截守卫，确保 **严格零现代词** 泄漏进暗桩信号。
+- **双时间轴记忆事实（`memory_facts`）与「纸背补记」（`post_marginalia`）**：
+  - 持续记录全真在过往夜记中形成的判断/疑心；当新夜记明确推翻旧判断时，在不修改 `posts.content_markdown` 原文的前提下，通过纯 Markdown 引用块自动在旧文章底部追加淡墨「纸背补记」并触发 Hugo 原子重建；
+  - 编辑或回滚已发布文章时自动保留已镌刻的纸背补记。
+- **随身物匣、身体印记与动态 N-gram 反陈词**：
+  - `StoryLedger` 新增结构化 `inventory`（佩剑、残纸、安神丸、靛蓝旧帕、半枚火漆印）与 `body_marks`，并在发文后追踪物件增减/耗损/遗失与新旧伤变化；
+  - 自动从近 15 篇已发布正文中提取跨 ≥3 篇复现的 4–6 字高频短语注入冷却清单；
+  - DM 导演引入 Verbalized Sampling（先发散构思 3 个不同切入方案再择优展开）。
+- **七副日记面孔与呼吸感篇幅解锁**：
+  - `急夜残札`（220–720 字）/ `常态夜记`（750–1650 字）/ `勘验簿页`（450–1200 字）/ `夹页誊抄`（500–1300 字，支持 `> ` 引用他人信札并豁免引用块人称检测）/ `无事清夜`（380–1050 字）/ `惊梦碎笔`（280–850 字，由身心耗损度触发）/ `卷末长夜`（1350–3400 字）；
+  - 审稿 Critic 感知体裁目标篇幅，不再误罚短札体；
+  - 赋予全真“三道活人裂缝”（自尊暗恼、极窄护短、暗棋自醒）并随卷宗缓慢漂移人格弧光。
+- **零现代词硬性 QA 守卫（`qa.zero_modern_words`）**：可选开启，拦截现代科技/服务器/现代器具词汇并触发定向重写。
+- **管理后台与「投石入水」接口（`api/world.rs`）**：新增 `/api/world/state`、`/api/world/probe/sync`、`/api/world/inject`，Dashboard 集成世界引擎总览与「投石入水」表单（120 字内王府密令 / 茶楼风闻 / 门缝残笺），Settings 新增 `世界引擎与暗桩` 与 `qa.zero_modern_words` 双语配置项。
+- **可选「剧情休笔」（`world.allow_story_rest`）**：默认关闭；开启后允许 DM 跳过定时发文槽位 1–2 日以模拟奔波或养伤。
+- **可一键回滚保障**：新增 `scripts/rollback_v2_1.sh`（支持 `--dry-run` / `--execute`）及完整 v2.1.0 镜像标签、SQLite 快照与 Hugo 内容备份方案；数据库表结构变更严格为纯新增（`CREATE TABLE IF NOT EXISTS`），不修改既有业务表列。
+
+### Changed
+- 更新 `presets/quanzhen/persona.json` 融合《风起陇西 × 琅琊榜 × 聂隐娘》世界肌理与三道活人裂缝，修正默认感官词典中的第二/第三人称残留。
+- 更新 `layouts/partials/extend_head.html`，为纯 Markdown「纸背补记」补充轻墨批注样式（适配 PaperMod 浅色/深色模式）。
+- 同步更新 `README.md`、`README.en.md`、`AGENTS.md`、`doc/database_schema.sql`、`doc/database_migration.md`、`doc/项目总纲.md`、`doc/工程实施文档.md` 至 Rust 核心与 v3.0.0 架构。
+
 ## [2.1.0] - 2026-12-25
 
 ### Added — Living Story Engine & Anti-Repetition Overhaul

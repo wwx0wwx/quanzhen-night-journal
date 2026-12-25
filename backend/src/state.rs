@@ -12,6 +12,7 @@ use crate::engine::ghost::GhostManager;
 use crate::engine::memory::MemoryEngine;
 use crate::engine::notification::NotificationManager;
 use crate::engine::orchestrator::GenerationOrchestrator;
+use crate::engine::outpost_sensor::OutpostSensor;
 use crate::engine::persona::PersonaEngine;
 use crate::engine::publisher::HugoPublisher;
 use crate::engine::qa::QaEngine;
@@ -39,6 +40,7 @@ pub struct AppState {
     pub qa: QaEngine,
     pub cost: CostMonitor,
     pub sensory: SensoryEngine,
+    pub outpost_sensor: OutpostSensor,
     pub event_engine: EventEngine,
     pub notifier: NotificationManager,
     pub publisher: HugoPublisher,
@@ -81,7 +83,17 @@ impl AppState {
             settings.llm_disable_thinking,
         );
         let qa = QaEngine::new(pool.clone(), config.clone(), embedding.clone());
-        let context_builder = ContextBuilder::new(pool.clone(), config.clone(), memory.clone());
+        let outpost_sensor = OutpostSensor::new(
+            pool.clone(),
+            config.clone(),
+            settings.allow_private_upstream_urls,
+        );
+        let context_builder = ContextBuilder::new(
+            pool.clone(),
+            config.clone(),
+            memory.clone(),
+            outpost_sensor.clone(),
+        );
         let sensory = SensoryEngine::new(
             pool.clone(),
             config.clone(),
@@ -107,6 +119,7 @@ impl AppState {
             llm: llm.clone(),
             notifier: notifier.clone(),
             publisher: publisher.clone(),
+            outpost_sensor: outpost_sensor.clone(),
             task_gate: task_gate.clone(),
             disable_thinking_default: settings.llm_disable_thinking,
         };
@@ -140,6 +153,7 @@ impl AppState {
             qa,
             cost,
             sensory,
+            outpost_sensor,
             event_engine,
             notifier,
             publisher,

@@ -7,6 +7,7 @@ use crate::engine::memory::MemoryEngine;
 use crate::engine::notification::NotificationManager;
 use crate::engine::orchestrator::GenerationOrchestrator;
 use crate::engine::sensory::SensoryEngine;
+use crate::engine::world_dm::DmSecretBible;
 use crate::utils::{log_audit, normalize_cron_expr, parse_iso, utcnow, utcnow_iso};
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
 use cron::Schedule;
@@ -137,6 +138,14 @@ impl Scheduler {
             .config
             .get("backup.auto_cron", "0 3 * * *")
             .unwrap_or_else(|_| "0 3 * * *".to_string());
+        let probe_enabled = self.config.get_bool("world.probe_enabled", false);
+        let probe_minutes = self
+            .config
+            .get("world.probe_poll_minutes", "30")
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(30)
+            .clamp(5, 1440);
 
         let mut handles = Vec::new();
         let inner_hb = self.inner.clone();
@@ -233,6 +242,21 @@ impl Scheduler {
             }));
         }
 
+        // 7. Outpost probe delta sync (vps.gp -> 一京五道 暗桩户口簿)
+        if probe_enabled {
+            let s7 = self.clone();
+            handles.push(tokio::spawn(async move {
+                let mut interval =
+                    tokio::time::interval(StdDuration::from_secs(probe_minutes * 60));
+                // Wait a moment before first background tick so startup stays instantaneous.
+                interval.tick().await;
+                loop {
+                    let _ = s7.orchestrator.outpost_sensor.poll_if_stale().await;
+                    interval.tick().await;
+                }
+            }));
+        }
+
         let job_count = handles.len().saturating_sub(1); // exclude internal heartbeat loop
         if let Ok(mut guard) = self.inner.lock() {
             guard.handles = handles;
@@ -260,6 +284,46 @@ impl Scheduler {
             .clamp(0, 24);
         if posts_per_cycle <= 0 || !self.should_publish_today() {
             return;
+        }
+
+        // Optional narrative breathing rest day ("剧情休笔"), strictly opt-in.
+        if self.config.get_bool("world.allow_story_rest", false) {
+            if let Ok(Some(persona)) = self.orchestrator.persona_engine.get_active_persona() {
+                let key = DmSecretBible::state_key(persona.id);
+                let raw = self.config.get(&key, "").unwrap_or_default();
+                if let Some(mut bible) = DmSecretBible::from_json(Some(&raw)) {
+                    if bible.rest_days_remaining > 0 {
+                        bible.rest_days_remaining -= 1;
+                        let reason = bible.last_rest_reason.clone();
+                        let _ = self.config.set(
+                            &key,
+                            Some(&bible.to_json()),
+                            Some("narrative"),
+                            Some(false),
+                        );
+                        if let Ok(conn) = self.pool.get() {
+                            log_audit(
+                                &conn,
+                                "system",
+                                "narrative.story_rest",
+                                Some("persona"),
+                                Some(&persona.id.to_string()),
+                                Some(
+                                    json!({"remaining": bible.rest_days_remaining, "reason": reason}),
+                                ),
+                                None,
+                                "info",
+                            );
+                        }
+                        info!(
+                            persona_id = persona.id,
+                            remaining = bible.rest_days_remaining,
+                            "skipping scheduled slot for story rest"
+                        );
+                        return;
+                    }
+                }
+            }
         }
 
         let publish_time = self

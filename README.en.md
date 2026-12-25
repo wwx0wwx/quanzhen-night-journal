@@ -38,7 +38,11 @@ Every step is auditable. Every article can be traced back to its trigger, contex
 
 ## Features
 
-- **Persona engine** — identity, worldview, language style, taboos, sensory lexicon, scene pool
+- **Living World & Dual-POV DM Engine (`v3.0`)** — splits hidden DM truth (`《暗簿》`: volume arcs, clue cards, NPC agendas) from Quanzhen's surface diary view (`《明账》`), with optional separate `world.dm_*` model override
+- **Outpost Book (`一京五道`)** — optional Komari probe sync (e.g. `https://vps.gp/api/nodes`) translating real node deltas (silent / restored / heavy / expiring / 3-miss decommission elegy) with **strictly zero modern words**
+- **Marginalia (`纸背补记`)** — bi-temporal belief tracking appends subtle pure-Markdown ink annotations to older posts when later entries overturn past assumptions, without mutating original text
+- **Seven Diary Micro-Forms** — natural length breathing room from terse urgent fragments (220–720 chars) and hand-copied inserts (`> ` blockquotes) to volume climaxes (1350–3400 chars), plus persistent inventory & body marks
+- **Cast a Stone (`投石入水`)** — inject <=120-char edicts, rumors, or doorway notes directly to the DM from the admin dashboard
 - **Layered memory** — core / long-term / short-term / article-summary memories with decay and retrieval
 - **Sensory translation** — system metrics (CPU, memory, I/O) are translated into persona-flavored prose (e.g., high CPU → "qi clashing through meridians like a storm held back")
 - **QA pipeline** — length checks, banned phrases, template detection, embedding-based deduplication, integrity verification
@@ -65,7 +69,7 @@ Every step is auditable. Every article can be traced back to its trigger, contex
                   │                     │                            │
                   │                     ▼                            │
                   │  ┌────────────────────────────────────────────┐  │
-                  │  │          FastAPI Core (:8000)              │  │
+                  │  │          Rust Core (:8000, Axum)               │  │
                   │  │                                            │  │
                   │  │  ┌──────────────┐  ┌───────────────────┐  │  │
                   │  │  │ Persona Eng. │  │ Generation Orch.  │  │  │
@@ -89,7 +93,7 @@ Every step is auditable. Every article can be traced back to its trigger, contex
 
 | Layer | Technology |
 |-------|-----------|
-| Backend | Python 3.11, FastAPI, SQLite (WAL), APScheduler |
+| Backend | Rust (Axum 0.8 + Tokio + rusqlite + r2d2), SQLite (WAL) |
 | Frontend | Vue 3, Vite, Pinia |
 | Blog | Hugo + PaperMod theme |
 | Gateway | Caddy (auto-HTTPS, SPA routing, API proxy) |
@@ -137,14 +141,15 @@ docker compose up -d --build
 
 ```bash
 # Backend
-uv sync --extra dev
-uv run uvicorn backend.main:app --reload
+cd backend && cargo run --bin quanzhen-core
 
 # Frontend
 cd frontend && npm install && npm run dev
 
 # Tests
-uv run pytest backend/tests
+cargo fmt --manifest-path backend/Cargo.toml --check
+cargo clippy --manifest-path backend/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path backend/Cargo.toml
 cd frontend && npm run typecheck && npm run lint && npm test && npm run build
 ```
 
@@ -161,7 +166,7 @@ cd frontend && npm run typecheck && npm run lint && npm test && npm run build
 ## Project structure
 
 ```
-backend/        FastAPI core — task state machine, memory/persona/sensory/cost/audit/migration
+backend/        Rust (Axum 0.8 + Tokio) core — DM engine, outpost sensor, memory/persona/sensory/cost/audit/migration
 frontend/       Vue 3 + Vite admin dashboard
 presets/        Persona preset packs (JSON definition + seed memories + seed posts)
 content/        Hugo site content (generated at runtime)
