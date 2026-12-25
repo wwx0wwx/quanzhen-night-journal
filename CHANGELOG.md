@@ -2,6 +2,16 @@
 
 本文件记录全真夜记各版本的主要变更。
 
+## [3.0.1] - 2026-12-25
+
+### Fixed — Admin UI Visibility & Live Persona Sync
+- **新增独立管理页面 `/admin/world`（「世界与暗桩」）**：侧边栏直达入口，集中展示卷宗与可折叠《暗簿》（DM 上帝视角真相、NPC 表里立场、线索卡状态）、一京五道暗桩户口簿与重点名册、随身物匣与身体印记、活跃伏笔线、纸背补记与待印证旧断，以及带道口筛选的「投石入水」控制台。
+- **修复「设置页」默认隐藏世界引擎区块**：将 `world` 加入 `Settings.vue` 默认基础分组并移除默认折叠；补齐 `inferCategory` 中的 `world: 'world'` 映射；修复 `normalizeValue` 布尔默认值转换；新增「测试 DM 模型」按钮。
+- **提升首页可见性**：将 Dashboard 世界引擎与投石入水卡片上移至首屏指标卡正下方，并提供一键跳转 `/admin/world` 按钮。
+- **扩展 `GET /api/world/state`**：返回 `npc_agendas`、`active_facts` 与 `notable_outposts`（最多 24 处重点暗桩，优先展示撤桩/失联/临期节点）。
+- **版本显示对齐**：同步 `frontend/package.json` 与 `package-lock.json` 版本号至 `3.0.1`（此前 `/admin/about` 仍显示 `2.1.0`），并补齐「世界引擎与暗桩」模块介绍。
+- **生产库同步**：将线上 `personas.id = 1`（全真）的 `identity_setting`、`worldview_setting` 与 `sensory_lexicon`（`normal` / `uptime_long`）同步为 v3.0 设定（保留既有 `stability_params` / `scene_pool` / `language_style`）。
+
 ## [3.0.0] - 2026-12-25
 
 ### Added — Living World, Dual-POV DM Engine & Diary Soul

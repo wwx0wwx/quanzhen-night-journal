@@ -1,5 +1,7 @@
 use crate::engine::story_ledger::StoryLedger;
-use crate::engine::world_dm::{count_active_facts, list_recent_marginalia, DmSecretBible};
+use crate::engine::world_dm::{
+    count_active_facts, list_active_facts, list_recent_marginalia, DmSecretBible,
+};
 use crate::response::{error, success};
 use crate::state::AppState;
 use crate::utils::{ensure_text_integrity, log_audit};
@@ -50,7 +52,9 @@ async fn get_world_state(State(state): State<AppState>, headers: HeaderMap) -> R
         .unwrap_or_else(DmSecretBible::seed_quanzhen_volume1);
 
     let outposts = state.outpost_sensor.summary_stats();
+    let notable_outposts = state.outpost_sensor.notable_outposts(24);
     let recent_marginalia = list_recent_marginalia(&state.pool, 10);
+    let active_facts = list_active_facts(&state.pool, persona.id, 15);
     let active_facts_count = count_active_facts(&state.pool, persona.id);
     let dm_model_override = state
         .config
@@ -69,6 +73,7 @@ async fn get_world_state(State(state): State<AppState>, headers: HeaderMap) -> R
         "zero_modern_words": state.config.get_bool("qa.zero_modern_words", false),
         "dm_model_override": dm_model_override,
         "volume": bible.current_volume,
+        "npc_agendas": bible.npc_agendas,
         "persona_arc": bible.persona_arc,
         "past_volumes": bible.past_volumes,
         "rest_days_remaining": bible.rest_days_remaining,
@@ -80,7 +85,9 @@ async fn get_world_state(State(state): State<AppState>, headers: HeaderMap) -> R
             "cooldown_count": ledger.cooldown_motifs.len(),
         },
         "outposts": outposts,
+        "notable_outposts": notable_outposts,
         "recent_marginalia": recent_marginalia,
+        "active_facts": active_facts,
         "active_facts_count": active_facts_count,
     }))
 }

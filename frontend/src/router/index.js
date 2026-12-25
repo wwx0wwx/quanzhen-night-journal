@@ -22,6 +22,7 @@ const routes = [
   { path: '/admin/personas/new', component: () => import('../views/PersonaEdit.vue') },
   { path: '/admin/personas/:id', component: () => import('../views/PersonaEdit.vue') },
   { path: '/admin/memories', component: () => import('../views/Memories.vue') },
+  { path: '/admin/world', component: () => import('../views/World.vue') },
   { path: '/admin/observatory', redirect: '/admin/audit' },
   { path: '/admin/sensory', component: () => import('../views/Sensory.vue') },
   { path: '/admin/tasks', component: () => import('../views/Tasks.vue') },

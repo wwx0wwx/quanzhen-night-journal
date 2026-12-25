@@ -638,6 +638,37 @@ impl OutpostSensor {
         Ok(ev)
     }
 
+    pub fn notable_outposts(&self, limit: usize) -> Vec<Value> {
+        let Ok(conn) = self.pool.get() else {
+            return vec![];
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT node_id, circuit, codename, keeper_note, status, last_expires_in, last_seen_at
+             FROM world_outposts
+             ORDER BY
+               CASE status WHEN 'decommissioned' THEN 0 WHEN 'silent' THEN 1 ELSE 2 END,
+               COALESCE(last_expires_in, 9999) ASC,
+               node_id ASC
+             LIMIT ?1",
+        ) else {
+            return vec![];
+        };
+        stmt.query_map(params![limit as i64], |r| {
+            Ok(json!({
+                "node_id": r.get::<_, i64>(0)?,
+                "circuit": r.get::<_, String>(1)?,
+                "codename": r.get::<_, String>(2)?,
+                "keeper_note": r.get::<_, String>(3)?,
+                "status": r.get::<_, String>(4)?,
+                "last_expires_in": r.get::<_, Option<i64>>(5)?,
+                "last_seen_at": r.get::<_, String>(6)?,
+            }))
+        })
+        .ok()
+        .map(|it| it.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default()
+    }
+
     pub fn summary_stats(&self) -> Value {
         let Ok(conn) = self.pool.get() else {
             return json!({"total": 0, "online": 0, "silent": 0, "decommissioned": 0, "expiring_soon": 0, "circuits": {}, "recent_events": []});

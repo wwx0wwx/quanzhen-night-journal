@@ -81,6 +81,15 @@
         <span class="sidebar-link-icon">{{ locale === 'en' ? 'M' : '记' }}</span>
         <span>{{ t('nav.memories') }}</span>
       </RouterLink>
+      <RouterLink
+        to="/admin/world"
+        class="sidebar-link"
+        :class="{ active: isActive('/admin/world') }"
+        @click="emitClose"
+      >
+        <span class="sidebar-link-icon">{{ locale === 'en' ? 'W' : '局' }}</span>
+        <span>{{ t('nav.world') }}</span>
+      </RouterLink>
 
       <div class="sidebar-section-label">
         {{ t('nav.runSafe') }}

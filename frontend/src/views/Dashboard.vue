@@ -145,6 +145,124 @@
         </div>
       </div>
 
+      <div
+        v-if="worldState"
+        class="panel panel-pad stack"
+      >
+        <div class="split">
+          <div>
+            <div class="section-title">
+              {{ t('world.panelTitle') }}
+            </div>
+            <p
+              class="muted"
+              style="margin: 4px 0 0"
+            >
+              {{ worldState.volume?.title }} · {{ t('world.episodeProgress', { cur: worldState.volume?.episodes_in_volume || 0, max: worldState.volume?.target_episodes || 18 }) }} · {{ worldState.persona_arc?.arc_stage }}
+            </p>
+          </div>
+          <div class="button-row">
+            <span class="tag">{{ t('world.marginaliaCount', { n: (worldState.recent_marginalia || []).length }) }}</span>
+            <button
+              class="btn ghost btn-small"
+              type="button"
+              :disabled="worldBusy"
+              @click="syncWorldProbe"
+            >
+              {{ worldBusy ? t('common.busy') : t('world.syncProbe') }}
+            </button>
+            <RouterLink
+              class="btn primary btn-small"
+              to="/admin/world"
+            >
+              {{ t('world.openConsole') }}
+            </RouterLink>
+          </div>
+        </div>
+
+        <div class="card-row">
+          <div class="metric">
+            <div class="muted">
+              {{ t('world.outpostsOnline') }}
+            </div>
+            <strong>{{ worldState.outposts?.online || 0 }} / {{ worldState.outposts?.total || 0 }}</strong>
+          </div>
+          <div class="metric">
+            <div class="muted">
+              {{ t('world.outpostsSilent') }}
+            </div>
+            <strong>{{ worldState.outposts?.silent || 0 }}</strong>
+          </div>
+          <div class="metric">
+            <div class="muted">
+              {{ t('world.outpostsDecommissioned') }}
+            </div>
+            <strong>{{ worldState.outposts?.decommissioned || 0 }}</strong>
+          </div>
+          <div class="metric">
+            <div class="muted">
+              {{ t('world.activeFacts') }}
+            </div>
+            <strong>{{ worldState.active_facts_count || 0 }}</strong>
+          </div>
+        </div>
+
+        <div
+          v-if="(worldState.outposts?.recent_events || []).length"
+          class="list"
+        >
+          <div
+            v-for="ev in (worldState.outposts?.recent_events || []).slice(0, 3)"
+            :key="ev.id"
+            class="list-item"
+          >
+            <div class="split">
+              <span>{{ ev.wuxia_signal }}</span>
+              <span
+                class="tag"
+                :class="ev.consumed_post_id ? 'tag-success' : 'tag-warning'"
+              >{{ ev.consumed_post_id ? t('world.eventConsumed') : t('world.eventPending') }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="stack">
+          <div class="muted">
+            {{ t('world.injectTitle') }}
+          </div>
+          <div class="button-row">
+            <select
+              v-model="stoneForm.kind"
+              style="max-width: 160px"
+            >
+              <option value="secret_edict">
+                {{ t('world.kindEdict') }}
+              </option>
+              <option value="street_rumor">
+                {{ t('world.kindRumor') }}
+              </option>
+              <option value="anonymous_note">
+                {{ t('world.kindNote') }}
+              </option>
+            </select>
+            <input
+              v-model.trim="stoneForm.content"
+              style="flex: 1; min-width: 200px"
+              maxlength="120"
+              :placeholder="t('world.injectPlaceholder')"
+            >
+            <button
+              class="btn primary btn-small"
+              type="button"
+              :disabled="worldBusy || !stoneForm.content"
+              @click="injectWorldStone"
+            >
+              {{ t('world.injectSubmit') }}
+            </button>
+          </div>
+        </div>
+      </div>
+
       <div class="grid two dashboard-columns">
         <div class="panel panel-pad stack">
           <div class="split">
@@ -289,118 +407,6 @@
               {{ taskPrimaryMessage(task) }}
             </div>
           </RouterLink>
-        </div>
-      </div>
-
-      <div
-        v-if="worldState"
-        class="panel panel-pad stack"
-      >
-        <div class="split">
-          <div>
-            <div class="section-title">
-              {{ t('world.panelTitle') }}
-            </div>
-            <p
-              class="muted"
-              style="margin: 4px 0 0"
-            >
-              {{ worldState.volume?.title }} · {{ t('world.episodeProgress', { cur: worldState.volume?.episodes_in_volume || 0, max: worldState.volume?.target_episodes || 18 }) }} · {{ worldState.persona_arc?.arc_stage }}
-            </p>
-          </div>
-          <div class="button-row">
-            <span class="tag">{{ t('world.marginaliaCount', { n: (worldState.recent_marginalia || []).length }) }}</span>
-            <button
-              class="btn ghost btn-small"
-              type="button"
-              :disabled="worldBusy"
-              @click="syncWorldProbe"
-            >
-              {{ worldBusy ? t('common.busy') : t('world.syncProbe') }}
-            </button>
-          </div>
-        </div>
-
-        <div class="card-row">
-          <div class="metric">
-            <div class="muted">
-              {{ t('world.outpostsOnline') }}
-            </div>
-            <strong>{{ worldState.outposts?.online || 0 }} / {{ worldState.outposts?.total || 0 }}</strong>
-          </div>
-          <div class="metric">
-            <div class="muted">
-              {{ t('world.outpostsSilent') }}
-            </div>
-            <strong>{{ worldState.outposts?.silent || 0 }}</strong>
-          </div>
-          <div class="metric">
-            <div class="muted">
-              {{ t('world.outpostsDecommissioned') }}
-            </div>
-            <strong>{{ worldState.outposts?.decommissioned || 0 }}</strong>
-          </div>
-          <div class="metric">
-            <div class="muted">
-              {{ t('world.activeFacts') }}
-            </div>
-            <strong>{{ worldState.active_facts_count || 0 }}</strong>
-          </div>
-        </div>
-
-        <div
-          v-if="(worldState.outposts?.recent_events || []).length"
-          class="list"
-        >
-          <div
-            v-for="ev in (worldState.outposts?.recent_events || []).slice(0, 3)"
-            :key="ev.id"
-            class="list-item"
-          >
-            <div class="split">
-              <span>{{ ev.wuxia_signal }}</span>
-              <span
-                class="tag"
-                :class="ev.consumed_post_id ? 'tag-success' : 'tag-warning'"
-              >{{ ev.consumed_post_id ? t('world.eventConsumed') : t('world.eventPending') }}</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="stack">
-          <div class="muted">
-            {{ t('world.injectTitle') }}
-          </div>
-          <div class="button-row">
-            <select
-              v-model="stoneForm.kind"
-              style="max-width: 160px"
-            >
-              <option value="secret_edict">
-                {{ t('world.kindEdict') }}
-              </option>
-              <option value="street_rumor">
-                {{ t('world.kindRumor') }}
-              </option>
-              <option value="anonymous_note">
-                {{ t('world.kindNote') }}
-              </option>
-            </select>
-            <input
-              v-model.trim="stoneForm.content"
-              style="flex: 1; min-width: 200px"
-              maxlength="120"
-              :placeholder="t('world.injectPlaceholder')"
-            >
-            <button
-              class="btn primary btn-small"
-              type="button"
-              :disabled="worldBusy || !stoneForm.content"
-              @click="injectWorldStone"
-            >
-              {{ t('world.injectSubmit') }}
-            </button>
-          </div>
         </div>
       </div>
 

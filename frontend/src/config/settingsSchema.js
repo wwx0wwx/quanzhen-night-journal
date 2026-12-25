@@ -523,7 +523,6 @@ export const settingsSections = [
     id: 'world',
     title: '世界引擎与暗桩',
     description: '配置双视角 DM 模型覆盖、vps.gp 暗桩户口簿监控、纸背补记与剧情休笔。',
-    collapsible: true,
     fields: [
       {
         key: 'world.probe_enabled',

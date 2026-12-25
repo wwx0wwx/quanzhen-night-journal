@@ -305,6 +305,15 @@
             >
               {{ isTestingEmbedding ? t('common.busy') : t('settings.testEmbed') }}
             </button>
+            <button
+              v-if="currentSection.id === 'world'"
+              class="btn ghost btn-small"
+              :disabled="isBusy"
+              type="button"
+              @click="testDM"
+            >
+              {{ isTestingDM ? t('common.busy') : t('settings.testDm') }}
+            </button>
           </template>
         </SettingsSection>
       </template>
@@ -333,7 +342,7 @@ const toast = useToastStore()
 const simpleMode = ref(true)
 const fieldQuery = ref('')
 
-const BASIC_SECTION_IDS = new Set(['site', 'panel', 'llm', 'embedding', 'schedule', 'backup', 'quality'])
+const BASIC_SECTION_IDS = new Set(['site', 'panel', 'llm', 'embedding', 'world', 'schedule', 'backup', 'quality'])
 
 const translatedSections = computed(() => {
   const q = fieldQuery.value.trim().toLowerCase()
@@ -372,6 +381,7 @@ const saveError = ref('')
 const saveSuccess = ref('')
 const isTestingLLM = ref(false)
 const isTestingEmbedding = ref(false)
+const isTestingDM = ref(false)
 const isTwofaBusy = ref(false)
 const testError = ref('')
 const testSuccess = ref('')
@@ -383,7 +393,9 @@ const initialSnapshot = ref('{}')
 const hasLoaded = ref(false)
 
 const isDirty = computed(() => hasLoaded.value && createSnapshot() !== initialSnapshot.value)
-const isBusy = computed(() => isSaving.value || isTestingLLM.value || isTestingEmbedding.value || isTwofaBusy.value)
+const isBusy = computed(
+  () => isSaving.value || isTestingLLM.value || isTestingEmbedding.value || isTestingDM.value || isTwofaBusy.value,
+)
 const llmReady = computed(() => hasValue('llm.base_url') && hasValue('llm.model_id') && hasSecretValue('llm.api_key'))
 const embeddingReady = computed(
   () => hasValue('embedding.base_url') && hasValue('embedding.model_id') && hasSecretValue('embedding.api_key'),
@@ -452,21 +464,23 @@ function inferCategory(key) {
     sensory: 'sensory',
     hugo: 'hugo',
     backup: 'backup',
+    world: 'world',
   }
   return categoryMap[prefix] || 'general'
 }
 
 function normalizeValue(field, rawValue) {
-  if ((rawValue === undefined || rawValue === null) && Object.prototype.hasOwnProperty.call(field, 'defaultValue')) {
-    return field.defaultValue
-  }
+  const effective =
+    (rawValue === undefined || rawValue === null) && Object.prototype.hasOwnProperty.call(field, 'defaultValue')
+      ? field.defaultValue
+      : rawValue
   if (field.type === 'boolean') {
-    const value = String(rawValue ?? '')
+    const value = String(effective ?? '')
       .trim()
       .toLowerCase()
     return ['1', 'true', 'yes', 'on'].includes(value)
   }
-  return rawValue ?? ''
+  return effective ?? ''
 }
 
 function serializeValue(field, value) {
@@ -666,6 +680,33 @@ async function testEmbedding() {
     testError.value = describeError(error, '记忆检索测试失败，请检查接口地址、密钥和模型名称。')
   } finally {
     isTestingEmbedding.value = false
+  }
+}
+
+async function testDM() {
+  if (isTestingDM.value) return
+
+  testError.value = ''
+  testSuccess.value = ''
+
+  const payload = {
+    base_url: serializeValue({ type: 'url' }, formValues['world.dm_base_url']),
+    api_key: serializeValue({ type: 'secret' }, formValues['world.dm_api_key']),
+    model_id: serializeValue({ type: 'text' }, formValues['world.dm_model_id']),
+  }
+  if (!payload.base_url && !payload.api_key && !payload.model_id) {
+    testSuccess.value = t('world.dmReuseMain')
+    return
+  }
+
+  isTestingDM.value = true
+  try {
+    const data = await unwrap(api.post('/config/test-llm', payload))
+    testSuccess.value = t('world.dmTestPass', { reply: data.reply || 'ok' })
+  } catch (error) {
+    testError.value = describeError(error, t('world.dmTestFail'))
+  } finally {
+    isTestingDM.value = false
   }
 }
 

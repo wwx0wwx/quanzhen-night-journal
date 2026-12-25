@@ -84,6 +84,7 @@ const mobileTitle = computed(() => {
     ['/admin/tasks', 'nav.tasks'],
     ['/admin/personas', 'nav.personas'],
     ['/admin/memories', 'nav.memories'],
+    ['/admin/world', 'nav.world'],
     ['/admin/settings', 'nav.settings'],
     ['/admin/ghost', 'nav.backup'],
     ['/admin/audit', 'nav.audit'],
