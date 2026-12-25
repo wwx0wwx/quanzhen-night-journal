@@ -318,6 +318,30 @@ async fn config_backup_prefix_system_block_cross_field_and_ssrf() {
     assert_eq!(st, StatusCode::BAD_REQUEST);
 }
 
+#[tokio::test]
+async fn qa_perspective_allows_quoted_dialogue_but_blocks_unquoted_second_person() {
+    let dir = TempDir::new().unwrap();
+    let (state, _app) = setup_app(&dir);
+    let persona_id = state
+        .persona_engine
+        .get_active_persona()
+        .unwrap()
+        .unwrap()
+        .id;
+
+    let dialogue_ok = "# 石阶上的水渍\n\n我提着铜壶站在廊下，“你倒是心细。”他说，我垂眼退了一步，把灯笼收进袖口。";
+    let res_ok = state.qa.check(dialogue_ok, persona_id).await;
+    assert_eq!(res_ok["perspective_ok"], true, "res={res_ok}");
+
+    let narration_bad = "# 错位人称\n\n你站在廊下看着灯影，我退在门后没有说话。";
+    let res_bad = state.qa.check(narration_bad, persona_id).await;
+    assert_eq!(res_bad["perspective_ok"], false, "res={res_bad}");
+    assert_eq!(
+        res_bad["perspective_reason"],
+        "second_person_pronoun_detected"
+    );
+}
+
 #[test]
 fn cron_normalizes_unix_sunday_for_scheduler() {
     let expr = quanzhen_core::utils::normalize_cron_expr("0 3 * * 0");

@@ -316,22 +316,23 @@ impl QaEngine {
             return (true, "");
         }
         let body = body_text(content);
+        let narration = strip_quoted_dialogue(&body);
         let second_zh: usize = SECOND_PERSON_MARKERS
             .iter()
-            .map(|m| body.matches(m).count())
+            .map(|m| narration.matches(m).count())
             .sum();
         let en_second =
             EN_SECOND_RE.get_or_init(|| Regex::new(r"(?i)\b(you|your|yours)\b").unwrap());
-        if second_zh > 0 || en_second.is_match(&body) {
+        if second_zh > 0 || en_second.is_match(&narration) {
             return (false, "second_person_pronoun_detected");
         }
         let first_zh: usize = FIRST_PERSON_MARKERS
             .iter()
-            .map(|m| body.matches(m).count())
+            .map(|m| narration.matches(m).count())
             .sum();
         let en_first = EN_FIRST_RE
             .get_or_init(|| Regex::new(r"(?i)\b(i|me|my|mine|we|us|our|ours)\b").unwrap());
-        if first_zh == 0 && !en_first.is_match(&body) {
+        if first_zh == 0 && !en_first.is_match(&narration) {
             return (false, "first_person_marker_missing");
         }
         (true, "")
@@ -549,6 +550,15 @@ fn body_text(content: &str) -> String {
         .filter(|l| !l.trim_start().starts_with('#'))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+pub fn strip_quoted_dialogue(text: &str) -> String {
+    static QUOTE_RE: OnceLock<Regex> = OnceLock::new();
+    let re = QUOTE_RE.get_or_init(|| {
+        Regex::new(r#"“[^”\n]{0,400}”|「[^」\n]{0,400}」|『[^』\n]{0,400}』|"[^"\n]{0,400}""#)
+            .unwrap()
+    });
+    re.replace_all(text, " ").into_owned()
 }
 
 pub fn check_content_integrity(content: &str) -> (bool, &'static str) {
