@@ -38,9 +38,9 @@ export const useAuthStore = defineStore('auth', {
     async login(payload: { username: string; password: string }) {
       const data = await unwrap<AuthStatus>(api.post('/auth/login', payload))
       this.loaded = true
-      this.isLoggedIn = true
+      this.isLoggedIn = !data.requires_2fa && Boolean(data.is_logged_in)
       this.isInitialized = Boolean(data.system_initialized ?? data.is_initialized)
-      this.username = data.username ?? null
+      this.username = data.requires_2fa ? null : (data.username ?? null)
       return data
     },
     async logout() {

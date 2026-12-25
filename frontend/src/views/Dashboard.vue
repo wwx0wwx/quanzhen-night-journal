@@ -624,8 +624,8 @@ async function dismissTask(taskId) {
   try {
     await unwrap(api.post(`/tasks/${taskId}/dismiss`))
     await load(false)
-  } catch {
-    /* ignore */
+  } catch (error) {
+    toast.error(describeError(error))
   } finally {
     dismissBusy.value = false
   }
@@ -637,8 +637,8 @@ async function dismissAll() {
   try {
     await unwrap(api.post('/tasks/dismiss-all'))
     await load(false)
-  } catch {
-    /* ignore */
+  } catch (error) {
+    toast.error(describeError(error))
   } finally {
     dismissBusy.value = false
   }
@@ -651,8 +651,8 @@ async function retryTask(personaId) {
     const payload = personaId ? { persona_id: personaId } : {}
     await unwrap(api.post('/tasks/trigger', payload))
     await load(false)
-  } catch {
-    /* ignore */
+  } catch (error) {
+    toast.error(describeError(error))
   } finally {
     dismissBusy.value = false
   }

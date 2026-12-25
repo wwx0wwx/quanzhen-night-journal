@@ -368,6 +368,7 @@ async function save() {
     applyPost(data)
     messageType.value = 'success'
     message.value = t('postEdit.saved')
+    await nextTick()
     formDirty.value = false
     await loadRevisions()
   } catch (error) {

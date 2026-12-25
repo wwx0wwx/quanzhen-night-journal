@@ -2,6 +2,35 @@
 
 本文件记录全真夜记各版本的主要变更。
 
+## [2.0.0] - 2026-12-25
+
+### Major — Rust Core Rewrite
+- 后端 `backend/` 全面由 Python/FastAPI 重写为 **Rust (Axum 0.8 + Tokio + rusqlite + r2d2)**，二进制体积大幅缩减、常驻内存显著降低、单容器非 root (`quanzhen`) 运行。
+- **100% 兼容**现有 Vue 3 管理后台、Hugo Builder Sidecar、Caddy 网关及存量 SQLite 数据库（含 Python `$2b$12$` bcrypt 哈希、Fernet 密文与全部 16 张业务表）。
+- 向量存储改为紧凑 `f32` LE BLOB（兼容读取历史 JSON TEXT 向量），并修正维度不匹配时的余弦相似度计算。
+
+### Security
+- `ENCRYPTION_KEY` 环境变量存在时也强制清理历史 `system_config` 中的明文 `system.encryption_key`；密钥文件不可写时直接 fail-fast，不再回退明文落库。
+- `users.token_version` JWT 服务端吊销：登出或修改密码后旧令牌立即失效。
+- `2FA` 加固：移除 `/api/auth/2fa` 的 CSRF 豁免；已启用 2FA 时重设需验证密码与动态码，临时密钥隔离至 `totp_pending_secret_enc`。
+- SSRF 防护与同源密钥保护：`test-llm` / `test-embedding` / `notify` / `probe-blog` 拦截私网与内网地址，防止 `api_key == "******"` 跨源外泄密钥。
+- `SETUP_TOKEN` 可选保护首次初始化接口；Webhook 常量时间鉴权拒绝空令牌；Ghost 导入在解压前严格校验 zip bomb 与配置白名单。
+- 限流器按可信代理 CIDR 解析真实客户端 IP，避免反向代理下共享限流桶。
+- Docker Compose 默认转发 `ENCRYPTION_KEY`、`SETUP_TOKEN`、`TRUSTED_PROXY_CIDRS`、`LLM_REQUEST_*` 等环境变量，并启用 `json-file` 日志轮转（10m × 3）。
+
+### Reliability & Bug Fixes
+- 修复升级地雷：`caddy/entrypoint.sh` 仅在 `/runtime/Caddyfile` 不存在或为空时写入默认模板，不再覆盖已有域名与 TLS 配置。
+- 修复 `backup.` 配置前缀缺失导致保存自动备份设置 422 的问题；补齐跨字段校验（`qa.min_length <= qa.max_length`、`duplicate_threshold <= duplicate_block_threshold`）。
+- 调度器改为原生 Tokio 调度：补齐心跳、真正按间隔采样的感知任务、每日清理（审计/PV/感知/事件）与超 24 小时待签发提醒、自动 WAL 安全 SQLite 备份。
+- 内存衰减尊重 `decay_strategy == "never"` 与 `is_core`（温和下限 0.25）；反思任务提升 `max_tokens` 至 1200、记录成本并丢弃空/截断输出；一致性评分改为本地缓存计算。
+- QA 识别缺失或维度不匹配的 `post_vectors` 为 `incomplete_index` 并转人工复核。
+- 任务编排原子 CAS 状态转移（`approve_task` / `abort_task`）、并发门控 `Semaphore(1)` 与取消令牌、连续失败 ≥3 触发告警。
+- 发布器加锁、原子写入+唯一单调构建信号、构建失败回滚、支持删文/归档/改 slug 时自动 `unpublish`；禁止直接发布失败/熔断/中止或 QA 硬失败任务关联草稿。
+- 遥测接口过滤常见爬虫与无头浏览器 UA（含服务端与前端双层过滤），IP 匿名化为 `/24` 或 `/64`。
+- 前端修复：401 自动跳转登录页、2FA 中间态不再提前标记 `isLoggedIn`、移除 Settings 误弹的成功 toast、Dashboard 错误提示不再静默吞掉、PostEdit/PersonaEdit `nextTick` 后重置脏标记、修正 `sensory.io_high_threshold` 单位说明为 `MB/s`。
+- 修复 `scripts/smoke_test.py` 2FA 端点为 `/api/auth/login/2fa`，并新增 `/api/health/ready` 探针校验。
+- CI 工作流切换为 Rust `cargo fmt --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test`。
+
 ## [1.4.3] - 2026-07-10
 
 ### Security / Reliability

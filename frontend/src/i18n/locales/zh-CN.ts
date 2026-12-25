@@ -995,7 +995,7 @@ export default {
     'sensory.io_high_threshold': {
       label: "IO 高负载阈值",
       placeholder: "70",
-      help: "单位为百分比。",
+      help: "单位为 MB/s（磁盘读写速率阈值）。",
     },
     'sensory.source_mode': {
       label: "感知来源模式",

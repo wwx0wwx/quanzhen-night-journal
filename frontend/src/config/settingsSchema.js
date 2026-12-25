@@ -491,9 +491,9 @@ export const settingsSections = [
         label: 'IO 高负载阈值',
         type: 'number',
         placeholder: '70',
-        help: '单位为百分比。',
-        min: 0,
-        max: 100,
+        help: '单位为 MB/s（磁盘读写速率阈值）。',
+        min: 1,
+        max: 10000,
         step: 1,
       },
       {

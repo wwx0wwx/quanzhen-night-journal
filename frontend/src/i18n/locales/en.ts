@@ -954,7 +954,7 @@ export default {
     'sensory.io_high_threshold': {
       label: "I/O high threshold",
       placeholder: "70",
-      help: "Percentage.",
+      help: "MB/s (disk read/write throughput threshold).",
     },
     'sensory.source_mode': {
       label: "Sensory source mode",

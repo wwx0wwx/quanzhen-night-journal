@@ -11,6 +11,8 @@
 (() => {
   if (typeof window === 'undefined' || typeof fetch !== 'function') return
   if (window.location.pathname.startsWith('/admin')) return
+  if (navigator.webdriver) return
+  if (/bot|crawler|spider|headless|googleother|baiduspider|bingbot|bytespider/i.test(navigator.userAgent || '')) return
 
   const payload = {
     path: window.location.pathname || '/',

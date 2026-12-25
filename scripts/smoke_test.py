@@ -54,6 +54,9 @@ def run() -> int:
     ping_status, ping_body = request(f"{ADMIN_BASE}/api/health/ping")
     assert_ok(ping_status == 200 and '"status":"ok"' in ping_body.replace(" ", ""), "health ping")
 
+    ready_status, ready_body = request(f"{ADMIN_BASE}/api/health/ready")
+    assert_ok(ready_status in (200, 503) and '"ready"' in ready_body, "health ready")
+
     if SKIP_ADMIN_ENTRY:
         print("[SKIP] admin entry (QZ_SKIP_ADMIN_ENTRY=1)")
     else:
@@ -92,7 +95,7 @@ def run() -> int:
                 else:
                     payload["recovery_code"] = recovery
                 login_status, login_body = request(
-                    f"{ADMIN_BASE}/api/auth/2fa/verify",
+                    f"{ADMIN_BASE}/api/auth/login/2fa",
                     method="POST",
                     payload=payload,
                 )

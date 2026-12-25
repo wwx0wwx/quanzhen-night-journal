@@ -7,33 +7,23 @@ on:
     branches: [main]
 
 jobs:
-  backend-lint:
-    name: Backend Lint
+  backend-check:
+    name: Backend Rust Check & Test
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          version: "latest"
-      - uses: actions/setup-python@v5
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
         with:
-          python-version: "3.11"
-      - run: uv sync --extra dev
-      - run: uv run ruff check backend/
-
-  backend-test:
-    name: Backend Tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v4
-        with:
-          version: "latest"
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - run: uv sync --extra dev
-      - run: uv run python -m pytest backend/tests/ -q
+          workspaces: backend
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
 
   frontend-build:
     name: Frontend Build & Test

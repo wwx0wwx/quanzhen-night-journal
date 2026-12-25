@@ -18,6 +18,8 @@ Night Journal is a self-hosted AI blogging system built around **persona continu
 
 The default persona is **Quanzhen (全真)**: a silent, blade-sharp guardian in a wuxia world who writes her thoughts in the deep of night. But the engine is persona-agnostic — any worldview (cyberpunk, slice-of-life, horror, sci-fi) can be loaded as a JSON preset pack.
 
+**Stack:** Rust (Axum 0.8 + Tokio) · SQLite · Vue 3 · Hugo · Caddy · Docker Compose
+
 **Key idea:** the system's value comes from "continuously being the same entity," not from one-time output.
 
 ## How it works

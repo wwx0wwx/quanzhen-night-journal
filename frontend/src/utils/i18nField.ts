@@ -10,16 +10,22 @@ function flatSettingsValue(key: string): string | undefined {
   if (!key.startsWith(prefix)) return undefined
   const rest = key.slice(prefix.length)
   const parts = rest.split('.')
+  const messages = i18n.global.getLocaleMessage(i18n.global.locale.value) as Record<string, unknown>
+  const fields = messages.settingsFields as Record<string, unknown> | undefined
+  if (!fields) return undefined
   for (let split = parts.length - 1; split >= 1; split -= 1) {
     const fieldKey = parts.slice(0, split).join('.')
     const propPath = parts.slice(split)
-    const messages = i18n.global.getLocaleMessage(i18n.global.locale.value) as Record<string, unknown>
-    let value = (messages.settingsFields as Record<string, unknown> | undefined)?.[fieldKey]
+    let value: unknown = fields[fieldKey]
+    let found = true
     for (const prop of propPath) {
-      if (!value || typeof value !== 'object') return undefined
+      if (!value || typeof value !== 'object') {
+        found = false
+        break
+      }
       value = (value as Record<string, unknown>)[prop]
     }
-    if (typeof value === 'string') return value
+    if (found && typeof value === 'string') return value
   }
   return undefined
 }

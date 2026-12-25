@@ -10,7 +10,7 @@
 > but any worldview — cyberpunk, slice-of-life, workplace — can be loaded as a
 > JSON preset pack under `presets/`.
 >
-> **Stack:** FastAPI · SQLite · Vue 3 · Hugo · Caddy · Docker Compose
+> **Stack:** Rust (Axum 0.8 + Tokio) · SQLite · Vue 3 · Hugo · Caddy · Docker Compose
 
 全真夜记是一个围绕”人格、记忆、感知、事件、生成、发布”组织起来的 AI 人格博客引擎。
 
@@ -41,7 +41,7 @@
                   │                     │                            │
                   │                     ▼                            │
                   │  ┌────────────────────────────────────────────┐  │
-                  │  │          FastAPI Core (:8000)              │  │
+                  │  │          Rust Core (:8000, Axum)             │  │
                   │  │                                            │  │
                   │  │  ┌──────────────┐  ┌───────────────────┐  │  │
                   │  │  │ Persona Eng. │  │ Generation Orch.  │  │  │

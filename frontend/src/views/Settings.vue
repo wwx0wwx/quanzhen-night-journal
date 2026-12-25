@@ -509,8 +509,7 @@ function buildProviderPayload(prefix) {
 
 function resetTransientMessages() {
   saveError.value = ''
-  toast.success(t('toast.saved'))
-    saveSuccess.value = ''
+  saveSuccess.value = ''
   testError.value = ''
   testSuccess.value = ''
 }
@@ -531,8 +530,7 @@ function broadcastPanelConfig() {
 function updateField(key, value) {
   formValues[key] = value
   saveError.value = ''
-  toast.success(t('toast.saved'))
-    saveSuccess.value = ''
+  saveSuccess.value = ''
 }
 
 async function load() {
@@ -615,16 +613,14 @@ async function save() {
   if (!isDirty.value || isSaving.value) return
 
   saveError.value = ''
-  toast.success(t('toast.saved'))
-    saveSuccess.value = ''
+  saveSuccess.value = ''
 
   isSaving.value = true
   try {
     const items = buildItems()
     if (!items.length) {
       initialSnapshot.value = createSnapshot()
-      toast.success(t('toast.saved'))
-    saveSuccess.value = '没有需要保存的修改。'
+      saveSuccess.value = '没有需要保存的修改。'
       return
     }
     const result = await unwrap(api.put('/config', { items }))

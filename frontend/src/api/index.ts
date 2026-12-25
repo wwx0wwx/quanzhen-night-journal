@@ -24,6 +24,27 @@ export const api: AxiosInstance = axios.create({
   withCredentials: true,
 })
 
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const status = error?.response?.status
+    const requestUrl = String(error?.config?.url || '')
+    const isAuthProbe =
+      requestUrl.includes('/auth/status') ||
+      requestUrl.includes('/auth/login') ||
+      requestUrl.includes('/setup/') ||
+      requestUrl.includes('/telemetry/')
+    if (status === 401 && !isAuthProbe && typeof window !== 'undefined') {
+      const path = window.location.pathname || ''
+      if (path.startsWith('/admin') && !path.startsWith('/admin/login') && !path.startsWith('/admin/setup')) {
+        const next = encodeURIComponent(path + (window.location.search || ''))
+        window.location.assign(`/admin/login?next=${next}`)
+      }
+    }
+    return Promise.reject(error)
+  },
+)
+
 export async function unwrap<T = unknown>(promise: Promise<AxiosResponse<ApiEnvelope<T>>>): Promise<T> {
   const response = await promise
   if (response.data?.code && response.data.code !== 0) {

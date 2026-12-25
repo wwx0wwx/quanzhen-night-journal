@@ -796,6 +796,7 @@ async function save() {
     await unwrap(api.put(`/personas/${route.params.id}`, form))
     messageType.value = 'success'
     message.value = t('personaEdit.saved')
+    await nextTick()
     formDirty.value = false
   } catch (error) {
     messageType.value = 'error'
