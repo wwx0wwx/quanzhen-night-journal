@@ -221,6 +221,7 @@ export default {
     batchSelected: "{n} selected",
     batchArchive: "Archive selected",
     batchDelete: "Delete selected",
+    batchCleanupMemories: "Also clean linked L2 memories & beliefs",
     batchConfirm: "Run \"{action}\" on {n} selected posts?",
     batchSuccess: "Updated {n} posts.",
     dossierId: "Dossier #{id}",

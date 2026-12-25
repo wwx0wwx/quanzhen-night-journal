@@ -604,7 +604,11 @@ pub fn build_fact_extractor_messages(
            \"clue_status\": null,\n\
            \"motifs\": [\"本篇突出、下几篇应冷却避免复用的3-5个具体意象短词\"]\n\
          }}\n\
-         说明：仅当正文真正推翻了历史旧判断时，才将 contradicted_fact 设为 {{\"fact_id\": 数字, \"new_truth\": \"新认识\", \"marginalia_note\": \"全真数月后重读旧页落笔的一两句冷批（<=50字，古典口吻）\"}}。",
+         说明：
+         1. 仅当正文真正推翻了历史旧判断时，才将 contradicted_fact 设为 {{\"fact_id\": 数字, \"new_truth\": \"新认识\", \"marginalia_note\": \"全真数月后重读旧页落笔的一两句冷批（<=50字，古典口吻，不要自带‘纸背补记：’前缀）\"}}。
+         2. wound_change **仅记录全真本人**的身体新伤或旧伤变化，绝不要把姐姐、老赵、老吴等他人的伤势写入此字段。
+         3. inventory_changes **仅记录可贴身随身携带的物件**（勿记铁锅、桌案、门板、水缸等固定器物）；用完或转交他人务必标 `use`/`give`。
+         4. 若某条活跃伏笔在本篇已彻底查明或收束，务必将 thread_resolved 设为 true；若引出独立新支线，可填写 new_thread: {{\"title\": \"短名\", \"summary\": \"一句话概况\"}}。",
         if thread_list.is_empty() {
             "（暂无）".to_string()
         } else {
@@ -634,20 +638,28 @@ pub fn build_volume_rollover_messages(
     old_title: &str,
     old_aftermath: &str,
     next_volume_number: i64,
+    past_titles: &[String],
 ) -> Vec<ChatMessage> {
+    let forbidden = if past_titles.is_empty() {
+        old_title.to_string()
+    } else {
+        past_titles.join("、")
+    };
     let user = format!(
         "武侠私人日记连载刚刚结束《{old_title}》，余波如下：{old_aftermath}\n\
          请以《风起陇西 × 琅琊榜 × 聂隐娘》的冷峻谍战与旧案美学，设计第 {next_volume_number} 卷的《暗簿》大纲。\n\
+         禁用以下已用过的卷名：{forbidden}。\n\
          严禁任何现代词。只输出合法 JSON：\n\
          {{\n\
-           \"title\": \"第{next_volume_number}卷·四字卷名\",\n\
+           \"volume_number\": {next_volume_number},\n\
+           \"title\": \"第{next_volume_number}卷·四字新卷名\",\n\
            \"target_episodes\": 18,\n\
            \"hidden_truth\": \"幕后真实棋局（100-180字）\",\n\
            \"antagonist_scheme\": \"敌手新布局（40-80字）\",\n\
            \"clue_cards\": [\n\
              {{\"id\": \"v{next_volume_number}_c1\", \"label\": \"线索名\", \"surface_hint\": \"全真可见表象\", \"hidden_meaning\": \"真实含义\", \"status\": \"unplanted\"}}\n\
            ]\n\
-         }}（请生成 6 张线索卡）"
+         }}（请生成 6 张互不重复的线索卡）"
     );
     vec![
         ChatMessage {

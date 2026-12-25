@@ -401,7 +401,7 @@ impl GenerationOrchestrator {
             let model_id = self.config.get("llm.model_id", "")?;
             let cost_rec = self.cost.record(
                 Some(task_id),
-                "generation",
+                "writer",
                 &model_id,
                 usage.prompt_tokens,
                 usage.completion_tokens,
@@ -724,18 +724,24 @@ impl GenerationOrchestrator {
             .await?;
 
         // Mark woven outpost/admin world events as consumed.
+        // P2 #10: On `volume_climax`, do NOT fallback-consume severity>=5 (`decommissioned`) signals
+        // unless DM explicitly listed them, so the elegy appears cleanly as an `urgent_fragment` next episode.
         let consumed_event_ids: Vec<i64> = episode_plan
             .as_ref()
             .map(|p| p.used_world_event_ids.clone())
             .filter(|ids| !ids.is_empty())
             .unwrap_or_else(|| {
-                context
-                    .world_events
-                    .iter()
-                    .filter(|e| e.severity >= 5)
-                    .take(1)
-                    .map(|e| e.id)
-                    .collect()
+                if context.chosen_form_id == "volume_climax" {
+                    vec![]
+                } else {
+                    context
+                        .world_events
+                        .iter()
+                        .filter(|e| e.severity >= 5)
+                        .take(1)
+                        .map(|e| e.id)
+                        .collect()
+                }
             });
         let had_world_event = !consumed_event_ids.is_empty();
         if had_world_event {
@@ -882,11 +888,22 @@ impl GenerationOrchestrator {
 
         // Advance DM Secret Bible (episode counter, clue card status, emotional dynamics, and volume rollover).
         let mut next_bible = context.dm_bible.clone();
+        let fact_chars: Vec<String> = extracted_fact
+            .as_ref()
+            .map(|f| f.characters.clone())
+            .unwrap_or_default();
+        let had_contradiction = extracted_fact
+            .as_ref()
+            .and_then(|f| f.contradicted_fact.as_ref())
+            .map(|cf| cf.fact_id > 0 && !cf.marginalia_note.trim().is_empty())
+            .unwrap_or(false);
         next_bible.advance_after_publish(
             &context.chosen_form_id,
             clue_card_id.as_deref(),
             clue_status.as_deref(),
             had_world_event,
+            &fact_chars,
+            had_contradiction,
         );
         if context.chosen_form_id == "volume_climax" {
             let aftermath = extracted_fact
@@ -895,25 +912,75 @@ impl GenerationOrchestrator {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(&post.summary);
             let next_vol_num = next_bible.current_volume.volume_number + 1;
+            let mut past_titles: Vec<String> = next_bible
+                .past_volumes
+                .iter()
+                .map(|p| p.title.clone())
+                .collect();
+            past_titles.push(next_bible.current_volume.title.clone());
             let generated_vol = if has_dm_llm {
                 self.run_volume_rollover(
                     task_id,
                     &next_bible.current_volume.title,
                     aftermath,
                     next_vol_num,
+                    &past_titles,
                     disable_thinking,
                 )
                 .await
             } else {
                 None
             };
+            let llm_generated = generated_vol.is_some();
             next_bible.rollover_volume(aftermath, generated_vol);
+            // Seed a fresh StoryLedger active thread for the new volume so rotation picks it up immediately.
+            let mut ledger_after: StoryLedger = self
+                .config
+                .get(&StoryLedger::state_key(persona.id), "")
+                .ok()
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_else(|| context.ledger.clone());
+            let active_cnt = ledger_after
+                .active_threads
+                .iter()
+                .filter(|t| t.status == "active")
+                .count();
+            let new_title = next_bible.current_volume.title.clone();
+            if active_cnt < 6
+                && !ledger_after
+                    .active_threads
+                    .iter()
+                    .any(|t| t.title == new_title)
+            {
+                ledger_after
+                    .active_threads
+                    .push(crate::engine::story_ledger::StoryThread {
+                        id: format!("volume_{next_vol_num}"),
+                        title: new_title.chars().take(24).collect(),
+                        status: "active".to_string(),
+                        summary: next_bible
+                            .current_volume
+                            .antagonist_scheme
+                            .chars()
+                            .take(100)
+                            .collect(),
+                        touches: 0,
+                        last_post_id: Some(post.id),
+                    });
+                let _ = self.config.set(
+                    &StoryLedger::state_key(persona.id),
+                    Some(&ledger_after.to_json()),
+                    Some("narrative"),
+                    Some(false),
+                );
+            }
             self.append_trace(
                 task_id,
                 "volume_rolled_over",
                 json!({
                     "new_volume_number": next_bible.current_volume.volume_number,
                     "new_volume_title": next_bible.current_volume.title,
+                    "llm_generated": llm_generated,
                 }),
             );
         }
@@ -967,32 +1034,52 @@ impl GenerationOrchestrator {
         old_title: &str,
         aftermath: &str,
         next_volume_number: i64,
+        past_titles: &[String],
         disable_thinking: bool,
     ) -> Option<VolumeArc> {
         let (base_url, api_key, model_id) = self.resolve_dm_llm_config()?;
-        let msgs = build_volume_rollover_messages(old_title, aftermath, next_volume_number);
-        let (raw, usage, latency) = self
-            .llm
-            .chat(
-                &base_url,
-                &api_key,
+        let msgs =
+            build_volume_rollover_messages(old_title, aftermath, next_volume_number, past_titles);
+        for attempt in 0..2 {
+            let temp = if attempt == 0 { 0.85 } else { 0.2 };
+            let call_msgs = if attempt == 0 {
+                msgs.clone()
+            } else {
+                let mut m = msgs.clone();
+                m.push(ChatMessage {
+                    role: "user".to_string(),
+                    content: "上一次输出未能解析为合法 JSON。请严格只输出一个完整的 JSON 对象，不要包含任何解释文字或多余逗号。".to_string(),
+                });
+                m
+            };
+            let Ok((raw, usage, latency)) = self
+                .llm
+                .chat(
+                    &base_url,
+                    &api_key,
+                    &model_id,
+                    &call_msgs,
+                    temp,
+                    1600,
+                    disable_thinking,
+                )
+                .await
+            else {
+                return None;
+            };
+            let _ = self.cost.record(
+                Some(task_id),
+                "dm_rollover",
                 &model_id,
-                &msgs,
-                0.85,
-                1100,
-                disable_thinking,
-            )
-            .await
-            .ok()?;
-        let _ = self.cost.record(
-            Some(task_id),
-            "dm_rollover",
-            &model_id,
-            usage.prompt_tokens,
-            usage.completion_tokens,
-            latency,
-        );
-        parse_json_object::<VolumeArc>(&raw)
+                usage.prompt_tokens,
+                usage.completion_tokens,
+                latency,
+            );
+            if let Some(parsed) = parse_json_object::<VolumeArc>(&raw) {
+                return Some(parsed);
+            }
+        }
+        None
     }
 
     async fn run_planner(
@@ -1003,49 +1090,75 @@ impl GenerationOrchestrator {
     ) -> Option<EpisodePlan> {
         let (base_url, api_key, model_id) = self.resolve_dm_llm_config()?;
         let msgs = build_planner_messages(ctx);
-        let sampling = SamplingOptions {
-            temperature: 0.9,
-            frequency_penalty: Some(0.25),
-            presence_penalty: Some(0.25),
-        };
-        let (raw, usage, latency) = match self
-            .llm
-            .chat_with_options(
-                &base_url,
-                &api_key,
-                &model_id,
-                &msgs,
-                sampling,
-                1400,
-                disable_thinking,
-            )
-            .await
-        {
-            Ok(res) => res,
-            Err(err) => {
-                self.append_trace(
-                    task_id,
-                    "planner_skipped",
-                    json!({"error": err.to_string()}),
-                );
-                return None;
+        let mut parsed: Option<EpisodePlan> = None;
+        let mut last_latency = 0i64;
+        let mut last_finish = String::new();
+        let mut retried = false;
+        for attempt in 0..2 {
+            if attempt > 0 {
+                retried = true;
             }
-        };
-        let _ = self.cost.record(
-            Some(task_id),
-            "dm_director",
-            &model_id,
-            usage.prompt_tokens,
-            usage.completion_tokens,
-            latency,
-        );
-        let parsed = parse_json_object::<EpisodePlan>(&raw);
+            let sampling = SamplingOptions {
+                temperature: if attempt == 0 { 0.9 } else { 0.2 },
+                frequency_penalty: if attempt == 0 { Some(0.25) } else { None },
+                presence_penalty: if attempt == 0 { Some(0.25) } else { None },
+            };
+            let call_msgs = if attempt == 0 {
+                msgs.clone()
+            } else {
+                let mut m = msgs.clone();
+                m.push(ChatMessage {
+                    role: "user".to_string(),
+                    content: "上一次输出未能解析为合法 JSON。请严格只输出一个完整的 JSON 对象，不要包含解释文字或多余逗号。".to_string(),
+                });
+                m
+            };
+            let (raw, usage, latency) = match self
+                .llm
+                .chat_with_options(
+                    &base_url,
+                    &api_key,
+                    &model_id,
+                    &call_msgs,
+                    sampling,
+                    2000,
+                    disable_thinking,
+                )
+                .await
+            {
+                Ok(res) => res,
+                Err(err) => {
+                    self.append_trace(
+                        task_id,
+                        "planner_skipped",
+                        json!({"error": err.to_string(), "attempt": attempt + 1}),
+                    );
+                    return None;
+                }
+            };
+            last_latency = latency;
+            last_finish = usage.finish_reason.clone();
+            let _ = self.cost.record(
+                Some(task_id),
+                "dm_director",
+                &model_id,
+                usage.prompt_tokens,
+                usage.completion_tokens,
+                latency,
+            );
+            parsed = parse_json_object::<EpisodePlan>(&raw);
+            if parsed.is_some() {
+                break;
+            }
+        }
         self.append_trace(
             task_id,
             "planner_completed",
             json!({
                 "ok": parsed.is_some(),
-                "latency_ms": latency,
+                "latency_ms": last_latency,
+                "finish_reason": last_finish,
+                "retried": retried,
                 "model_id": model_id,
                 "plan": parsed,
             }),
@@ -1074,7 +1187,7 @@ impl GenerationOrchestrator {
                 &model_id,
                 &msgs,
                 0.2,
-                600,
+                900,
                 disable_thinking,
             )
             .await
@@ -1100,6 +1213,7 @@ impl GenerationOrchestrator {
             json!({
                 "ok": parsed.is_some(),
                 "latency_ms": latency,
+                "finish_reason": usage.finish_reason,
                 "review": parsed,
                 "needs_revision": parsed.as_ref().map(|r| r.needs_revision()).unwrap_or(false),
             }),
@@ -1126,44 +1240,70 @@ impl GenerationOrchestrator {
             current_inventory,
             active_facts,
         );
-        let (raw, usage, latency) = match self
-            .llm
-            .chat(
-                &base_url,
-                &api_key,
-                &model_id,
-                &msgs,
-                0.2,
-                900,
-                disable_thinking,
-            )
-            .await
-        {
-            Ok(res) => res,
-            Err(err) => {
-                self.append_trace(
-                    task_id,
-                    "fact_extract_skipped",
-                    json!({"error": err.to_string()}),
-                );
-                return None;
+        let mut parsed: Option<ExtractedFact> = None;
+        let mut last_latency = 0i64;
+        let mut last_finish = String::new();
+        let mut retried = false;
+        for attempt in 0..2 {
+            if attempt > 0 {
+                retried = true;
             }
-        };
-        let _ = self.cost.record(
-            Some(task_id),
-            "fact_extract",
-            &model_id,
-            usage.prompt_tokens,
-            usage.completion_tokens,
-            latency,
-        );
-        let parsed = parse_json_object::<ExtractedFact>(&raw);
+            let call_msgs = if attempt == 0 {
+                msgs.clone()
+            } else {
+                let mut m = msgs.clone();
+                m.push(ChatMessage {
+                    role: "user".to_string(),
+                    content: "上一次输出未能解析为合法 JSON。请严格只输出一个完整的 JSON 对象，字符串中的换行请转义，不要包含解释文字或多余逗号。".to_string(),
+                });
+                m
+            };
+            let (raw, usage, latency) = match self
+                .llm
+                .chat(
+                    &base_url,
+                    &api_key,
+                    &model_id,
+                    &call_msgs,
+                    if attempt == 0 { 0.2 } else { 0.0 },
+                    1500,
+                    disable_thinking,
+                )
+                .await
+            {
+                Ok(res) => res,
+                Err(err) => {
+                    self.append_trace(
+                        task_id,
+                        "fact_extract_skipped",
+                        json!({"error": err.to_string(), "attempt": attempt + 1}),
+                    );
+                    return None;
+                }
+            };
+            last_latency = latency;
+            last_finish = usage.finish_reason.clone();
+            let _ = self.cost.record(
+                Some(task_id),
+                "fact_extract",
+                &model_id,
+                usage.prompt_tokens,
+                usage.completion_tokens,
+                latency,
+            );
+            parsed = parse_json_object::<ExtractedFact>(&raw);
+            if parsed.is_some() {
+                break;
+            }
+        }
         self.append_trace(
             task_id,
             "fact_extract_completed",
             json!({
                 "ok": parsed.is_some(),
-                "latency_ms": latency,
+                "latency_ms": last_latency,
+                "finish_reason": last_finish,
+                "retried": retried,
                 "fact": parsed,
             }),
         );

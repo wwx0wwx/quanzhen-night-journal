@@ -165,6 +165,7 @@ pub struct CostRecord {
     pub id: i64,
     pub task_id: Option<i64>,
     pub call_type: String,
+    pub stage: String,
     pub model_id: String,
     pub token_input: i64,
     pub token_output: i64,

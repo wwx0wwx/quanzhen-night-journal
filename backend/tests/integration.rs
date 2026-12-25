@@ -1411,3 +1411,307 @@ fn v31_ghost_v3_exports_and_imports_world_tables() {
     assert_eq!(facts_b, 1);
     assert_eq!(marg_b, 1);
 }
+
+#[tokio::test]
+async fn v311_batch_unpublish_and_cleanup_memories() {
+    let dir = TempDir::new().unwrap();
+    let (state, app) = setup_app(&dir);
+    let cookie = admin_cookie(&state);
+    let pid = state
+        .persona_engine
+        .get_active_persona()
+        .unwrap()
+        .unwrap()
+        .id;
+    let now = utcnow_iso();
+
+    // Seed 2 published posts on disk + 1 L0 core memory + 2 L2 article memories + 2 memory_facts.
+    let (p1, p2): (i64, i64) = {
+        let conn = state.pool.get().unwrap();
+        conn.execute(
+            "INSERT INTO posts (title, slug, front_matter, content_markdown, summary, status, persona_id, created_at, updated_at, published_at)
+             VALUES ('旧夜甲', 'old-a', '{}', '正文甲', '摘要', 'published', ?1, ?2, ?2, ?2)",
+            params![pid, now],
+        )
+        .unwrap();
+        let id1 = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO posts (title, slug, front_matter, content_markdown, summary, status, persona_id, created_at, updated_at, published_at)
+             VALUES ('旧夜乙', 'old-b', '{}', '正文乙', '摘要', 'published', ?1, ?2, ?2, ?2)",
+            params![pid, now],
+        )
+        .unwrap();
+        let id2 = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO memories (persona_id, level, content, summary, tags, source, weight, review_status, decay_strategy, is_core, created_at, last_accessed_at)
+             VALUES (?1, 'L0', '核心记忆不可删', '核心记忆', '[]', 'hand_written', 2.5, 'reviewed', 'never', 1, ?2, ?2)",
+            params![pid, now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO memories (persona_id, level, content, summary, tags, source, weight, review_status, decay_strategy, is_core, created_at, last_accessed_at)
+             VALUES (?1, 'L2', '甲内容', '《旧夜甲》：摘要', '[]', 'article', 1.0, 'reviewed', 'standard', 0, ?2, ?2)",
+            params![pid, now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO memories (persona_id, level, content, summary, tags, source, weight, review_status, decay_strategy, is_core, created_at, last_accessed_at)
+             VALUES (?1, 'L2', '乙内容', '《旧夜乙》：摘要', '[]', 'article', 1.0, 'reviewed', 'standard', 0, ?2, ?2)",
+            params![pid, now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO memory_facts (persona_id, source_post_id, source_post_title, subject, claim, status, marginalia_written, created_at)
+             VALUES (?1, ?2, '旧夜甲', '老赵', '疑其瞒账', 'active', 0, ?3)",
+            params![pid, id1, now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO memory_facts (persona_id, source_post_id, source_post_title, subject, claim, status, marginalia_written, created_at)
+             VALUES (?1, ?2, '旧夜乙', '老吴', '疑其私渡', 'active', 0, ?3)",
+            params![pid, id2, now],
+        )
+        .unwrap();
+        (id1, id2)
+    };
+
+    let md1 = state.settings.hugo_post_dir().join("old-a.md");
+    let md2 = state.settings.hugo_post_dir().join("old-b.md");
+    std::fs::write(&md1, "---\ntitle: 旧夜甲\n---\n正文甲\n").unwrap();
+    std::fs::write(&md2, "---\ntitle: 旧夜乙\n---\n正文乙\n").unwrap();
+
+    // Simulate Hugo sidecar acknowledging build signal ONCE.
+    let sig_file = state.settings.build_signal_file.clone();
+    let status_file = state.settings.build_status_file.clone();
+    let ack = tokio::spawn(async move {
+        let mut build_count = 0usize;
+        let mut last_sig = String::new();
+        for _ in 0..80 {
+            if let Ok(sig) = tokio::fs::read_to_string(&sig_file).await {
+                let s = sig.trim().to_string();
+                if !s.is_empty() && s != last_sig {
+                    build_count += 1;
+                    last_sig = s.clone();
+                    let payload = json!({"status": "ok", "signal": s}).to_string();
+                    let _ = tokio::fs::write(&status_file, payload).await;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        build_count
+    });
+
+    let (st, res) = send_json(
+        &app,
+        "POST",
+        "/api/posts/batch",
+        Some(&cookie),
+        None,
+        Some(json!({"action": "archive", "ids": [p1, p2], "cleanup_memories": true})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "res={res}");
+    assert_eq!(res["data"]["affected"], 2);
+    assert_eq!(res["data"]["cleaned_memories"], 2);
+    assert_eq!(res["data"]["cleaned_facts"], 2);
+    assert!(!md1.exists() && !md2.exists());
+
+    ack.abort();
+    let conn = state.pool.get().unwrap();
+    let l0_left: i64 = conn
+        .query_row("SELECT COUNT(*) FROM memories WHERE is_core = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let l2_left: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM memories WHERE source = 'article'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let active_facts: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM memory_facts WHERE status = 'active'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(l0_left, 1);
+    assert_eq!(l2_left, 0);
+    assert_eq!(active_facts, 0);
+}
+
+#[test]
+fn v311_ledger_hygiene_tolerant_json_stage_cost_and_marginalia_prefix() {
+    use quanzhen_core::engine::story_ledger::{
+        is_non_portable_fixture, normalize_item_stem, parse_json_object, ExtractedFact,
+        InventoryChange, StoryLedger,
+    };
+    use quanzhen_core::engine::world_dm::{
+        inscribe_marginalia, record_belief_fact, sanitize_marginalia_note, DmSecretBible, VolumeArc,
+    };
+
+    // 1. Null-tolerant JSON parsing with markdown fence, trailing comma, string fact_id & missing volume_number.
+    let messy_fact = r#"```json
+    {
+      "what_happened": "夜查废窑",
+      "location": null,
+      "characters": null,
+      "contradicted_fact": { "fact_id": "17", "new_truth": "原是旧友", "marginalia_note": "纸背补记：看错了人。", },
+    }
+    ```"#;
+    let fact: ExtractedFact = parse_json_object(messy_fact).expect("tolerant fact parse");
+    assert_eq!(fact.what_happened, "夜查废窑");
+    assert_eq!(fact.contradicted_fact.as_ref().unwrap().fact_id, 17);
+
+    let messy_vol = r#"{ "title": "第2卷·暗流新起", "hidden_truth": null, "clue_cards": [{"id": "c1", "label": "旧印", "surface_hint": "淡印", "hidden_meaning": "伪造",},], }"#;
+    let vol: VolumeArc = parse_json_object(messy_vol).expect("tolerant volume parse");
+    assert_eq!(vol.volume_number, 0);
+    assert_eq!(vol.clue_cards.len(), 1);
+
+    // 2. Inventory stem dedup, non-portable fixture filter, give/zero pruning & cap 10.
+    assert_eq!(normalize_item_stem("安神丸三丸"), "安神丸");
+    assert!(is_non_portable_fixture("补齐的铁锅", "置于披屋檐下"));
+    let mut ledger = StoryLedger::seed_quanzhen_canon();
+    ledger.ensure_v3_physical_seed();
+    let f = ExtractedFact {
+        location: "东市药栈".to_string(),
+        characters: vec!["老陈".to_string(), "姐姐（信中）".to_string()],
+        wound_change: "姐姐左肩旧伤未愈全，两日在账房久坐。".to_string(),
+        inventory_changes: vec![
+            InventoryChange {
+                action: "add".to_string(),
+                item_name: "安神丸三丸".to_string(),
+                detail: "余三丸".to_string(),
+            },
+            InventoryChange {
+                action: "add".to_string(),
+                item_name: "补齐的铁锅".to_string(),
+                detail: "置于披屋檐下".to_string(),
+            },
+            InventoryChange {
+                action: "add".to_string(),
+                item_name: "粗布裹伤药".to_string(),
+                detail: "药包".to_string(),
+            },
+            InventoryChange {
+                action: "give".to_string(),
+                item_name: "粗布裹伤药".to_string(),
+                detail: "转交老赵".to_string(),
+            },
+        ],
+        ..ExtractedFact::default()
+    };
+    ledger.apply_episode(101, "测试一", "dossier_notes", "object_closeup", &f);
+    assert!(
+        !ledger
+            .physical_state
+            .inventory
+            .iter()
+            .any(|i| i.name.contains("铁锅") || i.name.contains("裹伤药")),
+        "fixture & given item must be excluded: {:?}",
+        ledger.physical_state.inventory
+    );
+    assert_eq!(
+        ledger
+            .physical_state
+            .inventory
+            .iter()
+            .filter(|i| i.name.contains("安神丸"))
+            .count(),
+        1,
+        "安神丸三丸 must dedup into 安神丸"
+    );
+    assert!(
+        !ledger
+            .physical_state
+            .body_marks
+            .iter()
+            .any(|m| m.detail.contains("姐姐")),
+        "third-party wound must not enter Quanzhen body_marks"
+    );
+    assert_eq!(
+        ledger
+            .npcs
+            .iter()
+            .filter(|n| n.name.contains("老陈"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        ledger
+            .npcs
+            .iter()
+            .filter(|n| n.name.contains("姐姐"))
+            .count(),
+        1
+    );
+
+    // Push >12 portable items -> capped at 10.
+    let many = ExtractedFact {
+        inventory_changes: (0..12)
+            .map(|i| InventoryChange {
+                action: "add".to_string(),
+                item_name: format!("信物{i}"),
+                detail: "随身".to_string(),
+            })
+            .collect(),
+        ..ExtractedFact::default()
+    };
+    ledger.apply_episode(102, "测试二", "night_journal", "sensory_jolt", &many);
+    assert_eq!(ledger.physical_state.inventory.len(), 10);
+
+    // 3. Volume rollover fallback rotates distinct titles & protective_attachment drifts.
+    let mut bible = DmSecretBible::seed_quanzhen_volume1();
+    let att0 = bible.persona_arc.protective_attachment;
+    bible.advance_after_publish(
+        "urgent_fragment",
+        None,
+        None,
+        true,
+        &["姐姐".to_string()],
+        false,
+    );
+    assert!(bible.persona_arc.protective_attachment > att0);
+    bible.rollover_volume("卷一余波", None);
+    let v2_title = bible.current_volume.title.clone();
+    bible.rollover_volume("卷二余波", None);
+    let v3_title = bible.current_volume.title.clone();
+    assert_ne!(v2_title, v3_title);
+
+    // 4. Marginalia strips duplicate leading `纸背补记：` prefix.
+    assert_eq!(
+        sanitize_marginalia_note("纸背补记：看走了眼。", 100),
+        "看走了眼。"
+    );
+    let dir = TempDir::new().unwrap();
+    let (state, _app) = setup_app(&dir);
+    let fid = record_belief_fact(&state.pool, 1, 10, "旧页", "老周", "疑为内鬼").unwrap();
+    let (_, notes) = inscribe_marginalia(
+        &state.pool,
+        fid,
+        20,
+        "新页",
+        "仲冬·冬至",
+        "实为旧友",
+        "纸背补记：旧判错矣。",
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(notes[0].note, "旧判错矣。");
+
+    // 5. CostMonitor persists granular `stage` and exposes `by_stage` in get_summary().
+    let _ = state
+        .cost
+        .record(None, "dm_director", "GLM-5.3-Flash", 1000, 300, 5000)
+        .unwrap();
+    let _ = state
+        .cost
+        .record(None, "writer", "GLM-5.3-Flash", 1200, 600, 6000)
+        .unwrap();
+    let summary = state.cost.get_summary("monthly").unwrap();
+    let stages = summary["by_stage"].as_array().unwrap();
+    assert!(stages.iter().any(|s| s["stage"] == "dm_director"));
+    assert!(stages.iter().any(|s| s["stage"] == "writer"));
+}

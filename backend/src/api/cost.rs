@@ -74,25 +74,33 @@ async fn cost_records(
         .unwrap_or(0);
     let items: Vec<Value> = conn
         .prepare(
-            "SELECT id, task_id, call_type, model_id, token_input, token_output, token_total,
+            "SELECT id, task_id, call_type, stage, model_id, token_input, token_output, token_total,
                     cost_estimate, currency, created_at, response_latency_ms
              FROM cost_records ORDER BY id DESC LIMIT ?1 OFFSET ?2",
         )
         .ok()
         .and_then(|mut s| {
             s.query_map(rusqlite::params![page_size, offset], |r| {
+                let call_type: String = r.get(2)?;
+                let raw_stage: String = r.get(3)?;
+                let stage = if raw_stage.is_empty() {
+                    call_type.clone()
+                } else {
+                    raw_stage
+                };
                 Ok(json!({
                     "id": r.get::<_, i64>(0)?,
                     "task_id": r.get::<_, Option<i64>>(1)?,
-                    "call_type": r.get::<_, String>(2)?,
-                    "model_id": r.get::<_, String>(3)?,
-                    "token_input": r.get::<_, i64>(4)?,
-                    "token_output": r.get::<_, i64>(5)?,
-                    "token_total": r.get::<_, i64>(6)?,
-                    "cost_estimate": r.get::<_, f64>(7)?,
-                    "currency": r.get::<_, String>(8)?,
-                    "created_at": r.get::<_, String>(9)?,
-                    "response_latency_ms": r.get::<_, i64>(10)?,
+                    "call_type": call_type,
+                    "stage": stage,
+                    "model_id": r.get::<_, String>(4)?,
+                    "token_input": r.get::<_, i64>(5)?,
+                    "token_output": r.get::<_, i64>(6)?,
+                    "token_total": r.get::<_, i64>(7)?,
+                    "cost_estimate": r.get::<_, f64>(8)?,
+                    "currency": r.get::<_, String>(9)?,
+                    "created_at": r.get::<_, String>(10)?,
+                    "response_latency_ms": r.get::<_, i64>(11)?,
                 }))
             })
             .ok()

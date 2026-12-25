@@ -220,6 +220,7 @@ pub fn init_database(pool: &DbPool, settings: &Settings) -> Result<()> {
         "sample_interval_seconds",
         "REAL",
     )?;
+    ensure_column(&conn, "cost_records", "stage", "TEXT NOT NULL DEFAULT ''")?;
 
     // Deduplicate any historical duplicate webhook dedup_keys before adding unique index.
     let _ = conn.execute(

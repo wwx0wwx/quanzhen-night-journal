@@ -61,11 +61,16 @@ impl CostMonitor {
             "generation" | "embedding" | "reflection" | "qa_enhanced" => call_type,
             _ => "generation",
         };
+        let stage = if call_type.trim().is_empty() {
+            valid_type
+        } else {
+            call_type.trim()
+        };
         let conn = self.pool.get()?;
         conn.execute(
-            "INSERT INTO cost_records (task_id, call_type, model_id, token_input, token_output, token_total, cost_estimate, currency, created_at, response_latency_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'USD', ?8, ?9)",
-            params![task_id, valid_type, model_id, token_in, token_out, total, estimate, now, latency_ms],
+            "INSERT INTO cost_records (task_id, call_type, stage, model_id, token_input, token_output, token_total, cost_estimate, currency, created_at, response_latency_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'USD', ?9, ?10)",
+            params![task_id, valid_type, stage, model_id, token_in, token_out, total, estimate, now, latency_ms],
         )?;
         let id = conn.last_insert_rowid();
         drop(conn);
@@ -74,6 +79,7 @@ impl CostMonitor {
             id,
             task_id,
             call_type: valid_type.to_string(),
+            stage: stage.to_string(),
             model_id: model_id.to_string(),
             token_input: token_in,
             token_output: token_out,
@@ -213,10 +219,38 @@ impl CostMonitor {
             params![start, end],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        let by_stage: Vec<Value> = conn
+            .prepare(
+                "SELECT CASE WHEN stage != '' THEN stage ELSE call_type END AS st,
+                        COUNT(*),
+                        COALESCE(SUM(token_total), 0),
+                        COALESCE(SUM(cost_estimate), 0.0),
+                        COALESCE(AVG(response_latency_ms), 0.0)
+                 FROM cost_records
+                 WHERE created_at >= ?1 AND created_at < ?2
+                 GROUP BY st
+                 ORDER BY SUM(cost_estimate) DESC",
+            )
+            .ok()
+            .and_then(|mut s| {
+                s.query_map(params![start, end], |r| {
+                    Ok(json!({
+                        "stage": r.get::<_, String>(0)?,
+                        "calls": r.get::<_, i64>(1)?,
+                        "tokens": r.get::<_, i64>(2)?,
+                        "cost": ((r.get::<_, f64>(3)?) * 1_000_000.0).round() / 1_000_000.0,
+                        "avg_latency_ms": r.get::<_, f64>(4)?.round() as i64,
+                    }))
+                })
+                .ok()
+                .map(|it| it.filter_map(|r| r.ok()).collect())
+            })
+            .unwrap_or_default();
         Ok(json!({
             "period": period_key,
             "cost": (cost * 1_000_000.0).round() / 1_000_000.0,
             "tokens": tokens,
+            "by_stage": by_stage,
         }))
     }
 }

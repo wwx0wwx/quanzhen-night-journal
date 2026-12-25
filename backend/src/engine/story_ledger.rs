@@ -692,21 +692,25 @@ impl StoryLedger {
             }
         }
 
-        // Update NPC last_seen notes when characters appear.
+        // Update NPC last_seen notes when characters appear (dedup aliases like 东市老陈/老陈, 姐姐/姐姐（信中）).
         if !fact.location.trim().is_empty() {
             for ch in &fact.characters {
-                let name = ch.trim();
-                if name.is_empty() || name == "我" || name == "全真" || name == "王爷" {
+                let norm = normalize_npc_name(ch);
+                if norm.is_empty() || norm == "我" || norm == "全真" || norm == "王爷" {
                     continue;
                 }
-                if let Some(npc) = self.npcs.iter_mut().find(|n| n.name == name) {
+                if let Some(npc) = self
+                    .npcs
+                    .iter_mut()
+                    .find(|n| npc_names_match(&n.name, &norm))
+                {
                     npc.last_seen_note = format!(
                         "近见于《{title}》（{}）",
                         fact.location.chars().take(18).collect::<String>()
                     );
-                } else if self.npcs.len() < 16 && name.chars().count() <= 6 {
+                } else if self.npcs.len() < 16 && norm.chars().count() <= 6 {
                     self.npcs.push(NpcEntry {
-                        name: name.to_string(),
+                        name: norm,
                         role: "近篇新出场人物".to_string(),
                         status: "active".to_string(),
                         last_seen_note: format!("首见于《{title}》"),
@@ -719,36 +723,68 @@ impl StoryLedger {
             self.physical_state.wound_note = fact.physical_note.trim().chars().take(60).collect();
         }
         if !fact.wound_change.trim().is_empty() {
-            let w: String = fact.wound_change.trim().chars().take(60).collect();
-            self.physical_state.wound_note = w.clone();
-            if self.physical_state.body_marks.len() < 6 {
-                self.physical_state.body_marks.push(BodyMark {
-                    area: "近伤".to_string(),
-                    detail: w,
-                    severity: "healing".to_string(),
-                });
-            } else if let Some(last) = self.physical_state.body_marks.last_mut() {
-                last.detail = w;
+            let w_raw = fact.wound_change.trim();
+            if !is_third_party_wound(w_raw) {
+                let w: String = w_raw.chars().take(60).collect();
+                self.physical_state.wound_note = w.clone();
+                if w.contains("左肩") || w.contains("肩") {
+                    if let Some(shoulder) = self
+                        .physical_state
+                        .body_marks
+                        .iter_mut()
+                        .find(|m| m.area.contains("肩"))
+                    {
+                        shoulder.detail = w;
+                    } else if self.physical_state.body_marks.len() < 4 {
+                        self.physical_state.body_marks.push(BodyMark {
+                            area: "左肩旧冻伤".to_string(),
+                            detail: w,
+                            severity: "chronic".to_string(),
+                        });
+                    }
+                } else if let Some(recent) = self
+                    .physical_state
+                    .body_marks
+                    .iter_mut()
+                    .find(|m| m.area == "近伤")
+                {
+                    recent.detail = w;
+                } else if self.physical_state.body_marks.len() < 4 {
+                    self.physical_state.body_marks.push(BodyMark {
+                        area: "近伤".to_string(),
+                        detail: w,
+                        severity: "healing".to_string(),
+                    });
+                } else if let Some(last) = self.physical_state.body_marks.last_mut() {
+                    last.detail = w;
+                }
             }
         }
         if !fact.mood_note.trim().is_empty() {
             self.physical_state.mood_undercurrent =
                 fact.mood_note.trim().chars().take(60).collect();
         }
-        // Apply inventory changes (cap carried items at 10).
+        // Apply inventory changes with portable-fixture filter, stem dedup, pruning, and hard cap of 10.
         for ch in &fact.inventory_changes {
             let name = ch.item_name.trim();
             if name.is_empty() {
                 continue;
             }
+            let stem = normalize_item_stem(name);
+            let match_pos = self.physical_state.inventory.iter().position(|i| {
+                let istem = normalize_item_stem(&i.name);
+                i.name == name
+                    || (!stem.is_empty() && stem == istem)
+                    || (stem.chars().count() >= 2
+                        && (istem.contains(&stem) || stem.contains(&istem)))
+            });
             match ch.action.trim() {
                 "add" => {
-                    if let Some(existing) = self
-                        .physical_state
-                        .inventory
-                        .iter_mut()
-                        .find(|i| i.name == name)
-                    {
+                    if is_non_portable_fixture(name, &ch.detail) {
+                        continue;
+                    }
+                    if let Some(pos) = match_pos {
+                        let existing = &mut self.physical_state.inventory[pos];
                         existing.status = "carried".to_string();
                         if !ch.detail.trim().is_empty() {
                             existing.condition = ch.detail.trim().chars().take(36).collect();
@@ -756,14 +792,7 @@ impl StoryLedger {
                         if let Some(q) = existing.quantity.as_mut() {
                             *q += 1;
                         }
-                    } else if self
-                        .physical_state
-                        .inventory
-                        .iter()
-                        .filter(|i| i.status == "carried")
-                        .count()
-                        < 10
-                    {
+                    } else {
                         self.physical_state.inventory.push(InventoryItem {
                             name: name.chars().take(24).collect(),
                             condition: ch.detail.trim().chars().take(36).collect(),
@@ -774,12 +803,8 @@ impl StoryLedger {
                     }
                 }
                 "use" => {
-                    if let Some(existing) = self
-                        .physical_state
-                        .inventory
-                        .iter_mut()
-                        .find(|i| i.name.contains(name) || name.contains(i.name.as_str()))
-                    {
+                    if let Some(pos) = match_pos {
+                        let existing = &mut self.physical_state.inventory[pos];
                         if let Some(q) = existing.quantity.as_mut() {
                             *q = (*q - 1).max(0);
                             if *q == 0 {
@@ -791,12 +816,8 @@ impl StoryLedger {
                     }
                 }
                 "lose" | "give" | "damage" => {
-                    if let Some(existing) = self
-                        .physical_state
-                        .inventory
-                        .iter_mut()
-                        .find(|i| i.name.contains(name) || name.contains(i.name.as_str()))
-                    {
+                    if let Some(pos) = match_pos {
+                        let existing = &mut self.physical_state.inventory[pos];
                         existing.status = match ch.action.trim() {
                             "lose" => "lost",
                             "give" => "given",
@@ -811,6 +832,13 @@ impl StoryLedger {
                 _ => {}
             }
         }
+        // Prune consumed, lost, given-away, zero-quantity, and non-portable items; enforce cap of 10.
+        self.physical_state.inventory.retain(|item| {
+            item.status == "carried"
+                && item.quantity != Some(0)
+                && !is_non_portable_fixture(&item.name, &item.condition)
+        });
+        enforce_inventory_cap(&mut self.physical_state.inventory, 10);
         // Keep concise legacy carried_items synced.
         self.physical_state.carried_items = self
             .physical_state
@@ -941,39 +969,39 @@ impl StoryLedger {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct EpisodePlan {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub candidates: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub chosen_index: usize,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub title_candidates: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub location: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub core_object: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub characters: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub lord_presence: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub thread_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub new_event: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub opening_line_idea: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub beats: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub avoid_cliches_this_episode: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub misdirection_hint: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub subtle_reader_tell: String,
     #[serde(default)]
     pub callback_fact_id: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub callback_old_quote: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub used_world_event_ids: Vec<i64>,
     #[serde(default)]
     pub clue_card_id: Option<String>,
@@ -989,9 +1017,9 @@ pub struct CriticReview {
     pub voice: f64,
     #[serde(default = "default_score")]
     pub progression: f64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub issues: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub revision_instruction: String,
 }
 
@@ -1018,65 +1046,65 @@ impl CriticReview {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct NewThreadProposal {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub summary: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct InventoryChange {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub action: String, // add | use | lose | damage | give
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub item_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub detail: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct BeliefClaim {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub subject: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub claim: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct FactContradiction {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_flexible_i64")]
     pub fact_id: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub new_truth: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub marginalia_note: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ExtractedFact {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub what_happened: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub location: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub core_object: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub characters: Vec<String>,
     #[serde(default)]
     pub thread_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub thread_progress: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub thread_resolved: bool,
     #[serde(default)]
     pub new_thread: Option<NewThreadProposal>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub physical_note: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub mood_note: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub wound_change: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub inventory_changes: Vec<InventoryChange>,
     #[serde(default)]
     pub new_belief_claim: Option<BeliefClaim>,
@@ -1086,7 +1114,7 @@ pub struct ExtractedFact {
     pub clue_card_id: Option<String>,
     #[serde(default)]
     pub clue_status: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub motifs: Vec<String>,
 }
 
@@ -1145,21 +1173,160 @@ fn default_quanzhen_body_marks() -> Vec<BodyMark> {
     ]
 }
 
-/// Tolerantly extracts a JSON object from LLM text (handles markdown code fences or prose padding).
+/// Maps explicit JSON `null` to `T::default()` so LLM outputs emitting `null` instead of `""`/`[]` still parse cleanly.
+pub fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// Parses an integer, numeric string (e.g. `"17"`), or `null` into `i64` (defaulting to `0`).
+pub fn deserialize_flexible_i64<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match val {
+        Some(serde_json::Value::Number(n)) => n.as_i64().unwrap_or(0),
+        Some(serde_json::Value::String(s)) => s.trim().parse::<i64>().unwrap_or(0),
+        _ => 0,
+    })
+}
+
+/// Tolerantly extracts a JSON object from LLM text (handles markdown fences, prose padding, and trailing commas).
 pub fn parse_json_object<T: for<'de> Deserialize<'de>>(raw: &str) -> Option<T> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    let mut cleaned = raw.trim().to_string();
+    if cleaned.is_empty() {
         return None;
     }
-    if let Ok(v) = serde_json::from_str::<T>(trimmed) {
+    if cleaned.contains("```") {
+        cleaned = cleaned
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("```"))
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    if let Ok(v) = serde_json::from_str::<T>(cleaned.trim()) {
         return Some(v);
     }
-    let start = trimmed.find('{')?;
-    let end = trimmed.rfind('}')?;
+    let start = cleaned.find('{')?;
+    let end = cleaned.rfind('}')?;
     if end <= start {
         return None;
     }
-    serde_json::from_str::<T>(&trimmed[start..=end]).ok()
+    let slice = &cleaned[start..=end];
+    if let Ok(v) = serde_json::from_str::<T>(slice) {
+        return Some(v);
+    }
+    // Strip trailing commas before `}` or `]` commonly produced by smaller LLMs.
+    let re = regex::Regex::new(r",\s*([}\]])").ok()?;
+    let fixed = re.replace_all(slice, "$1");
+    serde_json::from_str::<T>(&fixed).ok()
+}
+
+const CORE_SEED_ITEMS: &[&str] = &["断穗佩剑", "半张邕州旧档残纸", "靛蓝旧帕", "半枚邕州火漆印"];
+
+/// Strips parenthetical suffixes and trailing Chinese quantity counters (e.g. `安神丸三丸` -> `安神丸`).
+pub fn normalize_item_stem(name: &str) -> String {
+    let mut s = strip_parens(name);
+    for suffix in [
+        "一丸", "二丸", "两丸", "三丸", "四丸", "五丸", "数丸", "半瓶", "一瓶", "两瓶", "一包",
+        "两包", "三包", "一张", "两张", "三张", "半张", "一粒", "两粒", "三粒", "七粒", "数粒",
+    ] {
+        if s.ends_with(suffix) && s.chars().count() > suffix.chars().count() + 1 {
+            let new_len = s.len() - suffix.len();
+            s.truncate(new_len);
+            break;
+        }
+    }
+    s.trim().to_string()
+}
+
+pub fn is_non_portable_fixture(name: &str, detail: &str) -> bool {
+    const FIXTURES: &[&str] = &[
+        "铁锅",
+        "门板",
+        "条案",
+        "柜台",
+        "马车",
+        "拴马石",
+        "水缸",
+        "石碑",
+        "木桌",
+        "磨盘",
+        "砖窑",
+    ];
+    if FIXTURES.iter().any(|f| name.contains(f)) {
+        return true;
+    }
+    if name.trim() == "锅" || name.trim() == "灶" || name.trim() == "床" {
+        return true;
+    }
+    const IMMOBILE_HINTS: &[&str] = &["置于披屋", "放在院中", "挂在檐下", "砌在", "钉死在"];
+    IMMOBILE_HINTS.iter().any(|h| detail.contains(h))
+}
+
+fn enforce_inventory_cap(inv: &mut Vec<InventoryItem>, max_len: usize) {
+    while inv.len() > max_len {
+        if let Some(pos) = inv
+            .iter()
+            .position(|item| !CORE_SEED_ITEMS.iter().any(|c| *c == item.name))
+        {
+            inv.remove(pos);
+        } else {
+            inv.remove(0);
+        }
+    }
+}
+
+pub fn is_third_party_wound(wound: &str) -> bool {
+    const OTHERS: &[&str] = &[
+        "姐姐",
+        "老赵",
+        "老吴",
+        "小陆",
+        "王爷",
+        "周管事",
+        "老陈",
+        "掌柜",
+        "信使",
+        "婆子",
+        "伙计",
+    ];
+    OTHERS.iter().any(|p| wound.contains(p)) && !wound.contains('我') && !wound.contains("全真")
+}
+
+fn strip_parens(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut depth = 0usize;
+    for ch in raw.trim().chars() {
+        match ch {
+            '（' | '(' => depth += 1,
+            '）' | ')' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out.trim().to_string()
+}
+
+pub fn normalize_npc_name(raw: &str) -> String {
+    strip_parens(raw)
+}
+
+pub fn npc_names_match(existing: &str, candidate: &str) -> bool {
+    let e = normalize_npc_name(existing);
+    let c = normalize_npc_name(candidate);
+    if e.is_empty() || c.is_empty() {
+        return false;
+    }
+    if e == c {
+        return true;
+    }
+    let min_chars = e.chars().count().min(c.chars().count());
+    min_chars >= 2 && (e.ends_with(&c) || c.ends_with(&e))
 }
 
 fn trim_tail<T>(v: &mut Vec<T>, max_len: usize) {

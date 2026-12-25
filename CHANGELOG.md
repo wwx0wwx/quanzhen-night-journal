@@ -2,6 +2,33 @@
 
 本文件记录全真夜记各版本的主要变更。
 
+## [3.1.1] - 2026-12-25
+
+### Fixed & Optimized — Based on 50-Post Time-Progression Stress Test
+- **批量归档/删除单一 Hugo 重建（~80× 提速）与可选记忆清理**：
+  - `Publisher::unpublish_batch` 在单把锁内批量移除所有目标 `.md` 文件后仅触发 **1 次** Hugo 全量重建（修复此前归档 101 篇耗时 `233.17s` 的逐篇重建瓶颈）；
+  - `POST /api/posts/batch` 单批上限从 `50` 提至 `200`，新增可选 `cleanup_memories: bool`（默认关闭），勾选时联动清理关联 `L2 article` 记忆及向量，并将关联 `active` 的 `memory_facts` 置为 `superseded`（绝不触碰 `L0` 核心记忆）；
+  - `Posts.vue` 批量操作条同步新增默认不勾选的「同时清理关联文章记忆与旧断」选项。
+- **`StoryLedger` 状态卫生修复**：
+  - **随身物匣（`inventory`）**：新增 `normalize_item_stem`（将 `安神丸三丸` 归一为 `安神丸`）、`is_non_portable_fixture`（过滤铁锅/门板/桌案等固定器物）、自动裁剪已消耗/遗失/转交/归零物件，并严格执行 `10` 件随身硬上限（保留 4 件核心信物 + 最新物件）；
+  - **身体印记（`body_marks`）**：新增第三方伤势守卫（拦截“姐姐左肩旧伤”等他人伤势混入全真印记），按部位原地合并更新（消除 4 条同名“近伤”重复），上限收敛至 `4` 条；
+  - **NPC 名册去重**：剥离括号后缀与前缀/后缀别名匹配（`老陈` 归并 `东市老陈`，`姐姐（信中）` 归并 `姐姐`）。
+- **容错 JSON 解析与阶段重试（降低 `FactExtractor` 14% 失败率）**：
+  - 为 `EpisodePlan` / `CriticReview` / `ExtractedFact` / `VolumeArc` / `ClueCard` 增加 `deserialize_null_default` 与 `deserialize_flexible_i64`（容忍 `null`、字符串数字、代码围栏与尾逗号）；
+  - 提升 `max_tokens`（Planner `1400→2000`、Critic `600→900`、FactExtractor `900→1500`、Rollover `1100→1600`），并为 Planner / FactExtractor / VolumeRollover 增加 1 次轻量 JSON 修复重试。
+- **动态续卷防模板复刻与人格弧光漂移**：
+  - `rollover_volume` 兜底卷名与线索卡轮转去重（彻底消除 V2/V3 同名《风起暗驿》与相同线索卡），LLM 续卷提示词显式禁止复用过往卷名并强制包含 `volume_number`，换卷后同步向 `StoryLedger` 写入新卷活跃伏笔；
+  - `advance_after_publish` 新增 `protective_attachment`（护短执念）随剧情/盟友/认知推翻的双向微漂移（告别 50 篇冻结在 `6.5`）。
+- **分阶段成本与延迟可观测性**：
+  - `cost_records` 新增纯加法列 `stage`（保留既有 `CHECK` 约束），精确区分 `dm_director` / `writer` / `critic` / `fact_extract` / `dm_rollover` / `embedding` / `reflection`；
+  - `GET /api/cost/summary` 新增 `by_stage` 聚合明细，`GET /api/cost/records` 返回 `stage` 字段。
+- **细节与工程打磨**：
+  - `sanitize_marginalia_note` 自动剥离 LLM 多余输出的 `纸背补记：` 前缀；
+  - `volume_climax` 篇幅不再兜底吞掉 `decommissioned`（severity ≥ 5）撤桩悼词，留给下一篇以 `urgent_fragment` 独立落笔；
+  - 动态高频 N-gram 反陈词回看窗口由 `15` 篇扩至 `30` 篇；
+  - `llm.rs` 增补 `reasoning_effort: "none"` 并对不支持可选参数的网关统一做 `400/422` 自动剥离回退；
+  - `.dockerignore` 补充排除 `backend/target`、`*.sqlite3`、`*.db` 等，大幅瘦身 Docker 构建上下文。
+
 ## [3.1.0] - 2026-12-25
 
 ### Changed — Comprehensive Admin Console Overhaul & Anti-Rot Architecture

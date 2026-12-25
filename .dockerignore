@@ -5,10 +5,18 @@ __pycache__
 *.pyc
 *.pyo
 *.pyd
+.claude
+.cursor
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
 
 frontend/node_modules
 frontend/dist
 
+backend/target
+**/target
 backend/__pycache__
 backend/**/*.pyc
 backend/**/*.pyo

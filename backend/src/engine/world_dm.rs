@@ -1,15 +1,20 @@
 use crate::db::DbPool;
+use crate::engine::story_ledger::deserialize_null_default;
 use crate::utils::utcnow_iso;
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ClueCard {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub label: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub surface_hint: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub hidden_meaning: String,
     #[serde(default = "default_unplanted")]
     pub status: String, // unplanted | planted | misread | revealed
@@ -19,21 +24,23 @@ fn default_unplanted() -> String {
     "unplanted".to_string()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct VolumeArc {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub volume_number: i64,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub episodes_in_volume: i64,
     #[serde(default = "default_target_episodes")]
     pub target_episodes: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub hidden_truth: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub antagonist_scheme: String,
     #[serde(default = "default_opening")]
     pub phase: String, // opening | rising | twist | climax
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub clue_cards: Vec<ClueCard>,
 }
 
@@ -263,6 +270,8 @@ impl DmSecretBible {
         clue_card_id: Option<&str>,
         clue_status: Option<&str>,
         had_world_event: bool,
+        characters: &[String],
+        had_contradiction: bool,
     ) {
         self.current_volume.episodes_in_volume += 1;
         if let Some(cid) = clue_card_id.map(str::trim).filter(|s| !s.is_empty()) {
@@ -281,30 +290,51 @@ impl DmSecretBible {
         }
         self.update_phase();
 
-        // Update emotional dynamics.
+        // Update emotional dynamics (including protective_attachment drift).
         let arc = &mut self.persona_arc;
         arc.active_crack_index = (arc.active_crack_index + 1) % 3;
+        let has_close_ally = characters.iter().any(|c| {
+            let s = c.trim();
+            s.contains("姐姐") || s.contains("小陆") || s.contains("老吴")
+        });
         match form_id {
             "urgent_fragment" => {
                 arc.emotional_fatigue = (arc.emotional_fatigue + 1.1).min(10.0);
+                if has_close_ally {
+                    arc.protective_attachment = (arc.protective_attachment + 0.30).min(9.5);
+                }
                 arc.posts_since_dream += 1;
             }
             "quiet_night" => {
                 arc.emotional_fatigue = (arc.emotional_fatigue - 1.5).max(1.0);
+                if arc.protective_attachment > 6.0 {
+                    arc.protective_attachment = (arc.protective_attachment - 0.10).max(6.0);
+                } else if arc.protective_attachment < 6.0 {
+                    arc.protective_attachment = (arc.protective_attachment + 0.10).min(6.0);
+                }
                 arc.posts_since_dream += 1;
             }
             "dream_shard" => {
                 arc.emotional_fatigue = (arc.emotional_fatigue - 2.0).max(1.5);
+                if has_close_ally {
+                    arc.protective_attachment = (arc.protective_attachment + 0.30).min(9.5);
+                }
                 arc.posts_since_dream = 0;
             }
             "dossier_notes" => {
                 arc.suspicion_of_court = (arc.suspicion_of_court + 0.35).min(10.0);
                 arc.emotional_fatigue = (arc.emotional_fatigue + 0.3).min(10.0);
+                if arc.suspicion_of_court >= 6.0 {
+                    arc.protective_attachment = (arc.protective_attachment - 0.20).max(1.5);
+                }
                 arc.posts_since_dream += 1;
             }
             "volume_climax" => {
                 arc.emotional_fatigue = (arc.emotional_fatigue + 1.4).min(10.0);
                 arc.suspicion_of_court = (arc.suspicion_of_court + 0.4).min(10.0);
+                if has_close_ally {
+                    arc.protective_attachment = (arc.protective_attachment + 0.30).min(9.5);
+                }
                 arc.posts_since_dream += 1;
             }
             _ => {
@@ -312,6 +342,10 @@ impl DmSecretBible {
                     (arc.emotional_fatigue + if had_world_event { 0.45 } else { 0.2 }).min(10.0);
                 arc.posts_since_dream += 1;
             }
+        }
+        if had_contradiction {
+            arc.protective_attachment = (arc.protective_attachment - 0.20).max(1.5);
+            arc.suspicion_of_court = (arc.suspicion_of_court + 0.25).min(10.0);
         }
     }
 
@@ -384,6 +418,8 @@ impl DmSecretBible {
     }
 
     pub fn rollover_volume(&mut self, aftermath: &str, new_volume: Option<VolumeArc>) {
+        const FALLBACK_TITLES: &[&str] =
+            &["风起暗驿", "霜落长河", "雪夜听符", "残灯旧局", "暗潮新渡"];
         let old = self.current_volume.clone();
         self.past_volumes.push(ArchivedVolume {
             volume_number: old.volume_number,
@@ -395,6 +431,23 @@ impl DmSecretBible {
             self.past_volumes.drain(0..drop_n);
         }
         let next_num = old.volume_number + 1;
+        let past_titles: HashSet<String> = self
+            .past_volumes
+            .iter()
+            .map(|p| p.title.trim().to_string())
+            .collect();
+        let fallback_name = FALLBACK_TITLES
+            .iter()
+            .map(|sub| format!("第{next_num}卷·{sub}"))
+            .find(|t| {
+                !past_titles.contains(t)
+                    && !self.past_volumes.iter().any(|p| {
+                        p.title
+                            .ends_with(&t[t.find('·').map(|i| i + '·'.len_utf8()).unwrap_or(0)..])
+                    })
+            })
+            .unwrap_or_else(|| format!("第{next_num}卷·夜行新篇"));
+
         self.current_volume = match new_volume {
             Some(mut nv) => {
                 nv.volume_number = next_num;
@@ -402,43 +455,41 @@ impl DmSecretBible {
                 if nv.target_episodes < 10 {
                     nv.target_episodes = 18;
                 }
-                if nv.title.trim().is_empty() {
-                    nv.title = format!("第{next_num}卷·风起暗驿");
-                }
+                let trimmed = nv.title.trim().to_string();
+                let dup_title = trimmed.is_empty()
+                    || past_titles.contains(&trimmed)
+                    || self.past_volumes.iter().any(|p| {
+                        let old_sub = p.title.split('·').nth(1).unwrap_or(&p.title);
+                        let new_sub = trimmed.split('·').nth(1).unwrap_or(&trimmed);
+                        !old_sub.is_empty() && old_sub == new_sub
+                    });
+                nv.title = if dup_title { fallback_name.clone() } else { trimmed };
                 nv.phase = "opening".to_string();
+                for (idx, c) in nv.clue_cards.iter_mut().enumerate() {
+                    if c.id.trim().is_empty() {
+                        c.id = format!("v{next_num}_c{}", idx + 1);
+                    }
+                    c.status = "unplanted".to_string();
+                }
+                if nv.clue_cards.is_empty() {
+                    nv.clue_cards = rotating_fallback_clues(next_num);
+                }
                 nv
             }
             None => VolumeArc {
                 volume_number: next_num,
-                title: format!("第{next_num}卷·风起暗驿"),
+                title: fallback_name,
                 episodes_in_volume: 0,
                 target_episodes: 18,
-                hidden_truth: format!("承接前卷余波（{}），一京五道中有旧桩悄然换了主事人，新的假信开始经由东海泊道与京畿九坊反向流入。", aftermath.chars().take(60).collect::<String>()),
-                antagonist_scheme: "对手弃车保帅，改从市井药栈与旧友线慢慢织网，诱使全真怀疑自己手边的暗线。".to_string(),
+                hidden_truth: format!(
+                    "承接前卷余波（{}），一京五道中有旧桩悄然换了主事人，新的假信开始经由东海泊道与京畿九坊反向流入。",
+                    aftermath.chars().take(60).collect::<String>()
+                ),
+                antagonist_scheme:
+                    "对手弃车保帅，改从市井药栈与旧友线慢慢织网，诱使全真怀疑自己手边的暗线。"
+                        .to_string(),
                 phase: "opening".to_string(),
-                clue_cards: vec![
-                    ClueCard {
-                        id: format!("v{next_num}_c1"),
-                        label: "换字对符".to_string(),
-                        surface_hint: "一封惯常短笺的末笔比往日多了半分顿锋".to_string(),
-                        hidden_meaning: "老驿已被对方接手，正在试探暗号是否失效".to_string(),
-                        status: "unplanted".to_string(),
-                    },
-                    ClueCard {
-                        id: format!("v{next_num}_c2"),
-                        label: "旧药铺空匣".to_string(),
-                        surface_hint: "常去的柜台暗格被人用新漆盖过".to_string(),
-                        hidden_meaning: "前卷残留的半份名册被人转移到了府外".to_string(),
-                        status: "unplanted".to_string(),
-                    },
-                    ClueCard {
-                        id: format!("v{next_num}_c3"),
-                        label: "迟到的家信".to_string(),
-                        surface_hint: "邮印比信中日期晚了整整七日".to_string(),
-                        hidden_meaning: "有人拆阅重封后才放行".to_string(),
-                        status: "unplanted".to_string(),
-                    },
-                ],
+                clue_cards: rotating_fallback_clues(next_num),
             },
         };
         if next_num >= 3 {
@@ -550,6 +601,85 @@ pub fn record_belief_fact(
     Ok(conn.last_insert_rowid())
 }
 
+/// Strips duplicate leading `纸背补记：` / `补记：` prefixes emitted by LLMs.
+pub fn sanitize_marginalia_note(raw: &str, max_chars: usize) -> String {
+    let mut s = raw.trim();
+    for prefix in ["纸背补记", "补记"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim_start_matches(['：', ':', '·', '—', '-', ' ', '\u{3000}']);
+        }
+    }
+    s.trim().chars().take(max_chars).collect()
+}
+
+fn rotating_fallback_clues(next_num: i64) -> Vec<ClueCard> {
+    let sets: [&[(&str, &str, &str)]; 3] = [
+        &[
+            (
+                "换字对符",
+                "一封惯常短笺的末笔比往日多了半分顿锋",
+                "老驿已被对方接手，正在试探暗号是否失效",
+            ),
+            (
+                "旧药铺空匣",
+                "常去的柜台暗格被人用新漆盖过",
+                "前卷残留的半份名册被人转移到了府外",
+            ),
+            (
+                "迟到的家信",
+                "邮印比信中日期晚了整整七日",
+                "有人拆阅重封后才放行",
+            ),
+        ],
+        &[
+            (
+                "缺角铜秤",
+                "渡口货栈惯用的秤砣换了新绳",
+                "过手银两与旧账早已对不上分量",
+            ),
+            (
+                "反潮冰窖",
+                "入冬前冰窖木栅留有新刨木屑",
+                "有人在寒夜借运冰车藏匿旧信",
+            ),
+            (
+                "无名当票",
+                "市井典当行收进一枚磨平印面的旧佩",
+                "旧线人物正在变卖身份远走",
+            ),
+        ],
+        &[
+            (
+                "冷灶余炭",
+                "废弃茶棚的灶膛里埋着未烧尽的竹签",
+                "两拨联络人曾在同一夜先后落脚",
+            ),
+            (
+                "双印驿票",
+                "同一张路引背面多了一方淡朱副印",
+                "府中暗线与关外商号早有旧契",
+            ),
+            (
+                "改弦旧琴",
+                "酒肆说书人换了常唱的旧曲末句",
+                "这是通知各处散桩收网的暗曲",
+            ),
+        ],
+    ];
+    let chosen = sets[(next_num.max(0) as usize) % sets.len()];
+    chosen
+        .iter()
+        .enumerate()
+        .map(|(i, (label, surface, hidden))| ClueCard {
+            id: format!("v{next_num}_c{}", i + 1),
+            label: (*label).to_string(),
+            surface_hint: (*surface).to_string(),
+            hidden_meaning: (*hidden).to_string(),
+            status: "unplanted".to_string(),
+        })
+        .collect()
+}
+
 /// Inserts a「纸背补记」annotation on an older post and supersedes its contradicted belief fact.
 pub fn inscribe_marginalia(
     pool: &DbPool,
@@ -574,7 +704,7 @@ pub fn inscribe_marginalia(
     if target_post_id == from_post_id || status == "superseded" || written != 0 {
         return Ok(None);
     }
-    let clean_note: String = note.trim().chars().take(100).collect();
+    let clean_note = sanitize_marginalia_note(note, 100);
     if clean_note.is_empty() {
         return Ok(None);
     }
@@ -654,7 +784,7 @@ pub fn inscribe_manual_marginalia(
     inscribed_date: &str,
     note: &str,
 ) -> Result<Vec<PostMarginalia>> {
-    let clean_note: String = note.trim().chars().take(160).collect();
+    let clean_note = sanitize_marginalia_note(note, 160);
     if clean_note.is_empty() {
         anyhow::bail!("marginalia note cannot be empty");
     }

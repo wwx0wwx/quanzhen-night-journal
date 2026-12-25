@@ -185,6 +185,35 @@ impl HugoPublisher {
         Ok(existed)
     }
 
+    /// Removes multiple post markdown files under one lock and triggers a SINGLE Hugo rebuild.
+    pub async fn unpublish_batch(&self, slugs: &[String]) -> Result<usize, String> {
+        let _guard = self.lock.lock().await;
+        let post_dir = self.settings.hugo_post_dir();
+        let mut removed = 0usize;
+        for slug in slugs {
+            let safe_slug = sanitize_filename_slug(slug);
+            if safe_slug.is_empty() {
+                continue;
+            }
+            let filepath = post_dir.join(format!("{safe_slug}.md"));
+            if filepath.exists() {
+                fs::remove_file(&filepath)
+                    .map_err(|e| format!("failed to remove {}: {e}", filepath.display()))?;
+                removed += 1;
+            }
+        }
+        if removed > 0 {
+            let signal = unique_signal();
+            write_signal(&self.settings.build_signal_file, &signal)
+                .map_err(|e| format!("signal write failed: {e}"))?;
+            let (ok, detail) = self.wait_for_build(&signal, 60).await;
+            if !ok {
+                warn!("hugo rebuild after batch unpublish ({removed} files) did not finish cleanly: {detail}");
+            }
+        }
+        Ok(removed)
+    }
+
     async fn wait_for_build(&self, expected_signal: &str, timeout_secs: u64) -> (bool, String) {
         let status_path = self.settings.build_status_file.clone();
         for _ in 0..timeout_secs {

@@ -255,6 +255,7 @@ export default {
     batchSelected: "已选 {n} 篇",
     batchArchive: "批量归档",
     batchDelete: "批量删除",
+    batchCleanupMemories: "同时清理关联文章记忆与旧断",
     batchConfirm: "确认对选中的 {n} 篇文章执行「{action}」吗？",
     batchSuccess: "已处理 {n} 篇文章。",
     dossierId: "卷宗 #{id}",

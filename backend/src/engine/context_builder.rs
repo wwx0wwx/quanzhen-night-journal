@@ -64,7 +64,7 @@ impl ContextBuilder {
         let dm_bible = self.load_or_seed_dm_bible(persona.id);
         let world_events: Vec<WorldEvent> = self.outpost_sensor.pending_events(2);
         let active_facts: Vec<MemoryFact> = list_active_facts(&self.pool, persona.id, 12);
-        let recent_bodies = self.get_recent_bodies(persona.id, 15);
+        let recent_bodies = self.get_recent_bodies(persona.id, 30);
         let dynamic_ngrams = extract_dynamic_ngrams(&recent_bodies);
         let zero_modern_words = self.config.get_bool("qa.zero_modern_words", false);
 

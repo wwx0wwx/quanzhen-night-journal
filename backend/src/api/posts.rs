@@ -364,6 +364,8 @@ async fn get_post(
 struct BatchPostReq {
     action: String,
     ids: Vec<i64>,
+    #[serde(default)]
+    cleanup_memories: bool,
 }
 
 async fn batch_posts(
@@ -388,7 +390,7 @@ async fn batch_posts(
         if id > 0 && !unique_ids.contains(&id) {
             unique_ids.push(id);
         }
-        if unique_ids.len() >= 50 {
+        if unique_ids.len() >= 200 {
             break;
         }
     }
@@ -396,16 +398,34 @@ async fn batch_posts(
         return error(StatusCode::BAD_REQUEST, 1001, "ids cannot be empty", None);
     }
 
-    let mut affected = 0usize;
-    let now = utcnow_iso();
+    let mut targets: Vec<(i64, String, String, bool)> = Vec::new();
     for pid in &unique_ids {
-        let Some(post) = load_post(&state, *pid) else {
-            continue;
-        };
-        if post.status == "published" {
-            let _ = state.publisher.unpublish(&post.slug).await;
+        if let Some(post) = load_post(&state, *pid) {
+            targets.push((
+                post.id,
+                post.title.clone(),
+                post.slug.clone(),
+                post.status == "published",
+            ));
         }
-        if let Ok(conn) = state.pool.get() {
+    }
+
+    // Remove all published markdown files under ONE lock and trigger ONE single Hugo rebuild.
+    let published_slugs: Vec<String> = targets
+        .iter()
+        .filter(|(_, _, _, was_pub)| *was_pub)
+        .map(|(_, _, slug, _)| slug.clone())
+        .collect();
+    if !published_slugs.is_empty() {
+        let _ = state.publisher.unpublish_batch(&published_slugs).await;
+    }
+
+    let mut affected = 0usize;
+    let mut cleaned_memories = 0usize;
+    let mut cleaned_facts = 0usize;
+    let now = utcnow_iso();
+    if let Ok(conn) = state.pool.get() {
+        for (pid, title, _, _) in &targets {
             let res = if action == "archive" {
                 conn.execute(
                     "UPDATE posts SET status = 'archived', updated_at = ?2 WHERE id = ?1",
@@ -417,21 +437,68 @@ async fn batch_posts(
             if res.unwrap_or(0) > 0 {
                 affected += 1;
             }
+            if payload.cleanup_memories {
+                if !title.trim().is_empty() {
+                    let prefix = format!("《{}》%", title.trim());
+                    let mem_ids: Vec<i64> = conn
+                        .prepare(
+                            "SELECT id FROM memories WHERE level = 'L2' AND source = 'article' AND is_core = 0 AND summary LIKE ?1",
+                        )
+                        .ok()
+                        .and_then(|mut s| {
+                            s.query_map(params![prefix], |r| r.get::<_, i64>(0))
+                                .ok()
+                                .map(|it| it.filter_map(|r| r.ok()).collect())
+                        })
+                        .unwrap_or_default();
+                    for mid in mem_ids {
+                        let _ = conn.execute(
+                            "DELETE FROM memory_vectors WHERE memory_id = ?1",
+                            params![mid],
+                        );
+                        if conn
+                            .execute("DELETE FROM memories WHERE id = ?1", params![mid])
+                            .unwrap_or(0)
+                            > 0
+                        {
+                            cleaned_memories += 1;
+                        }
+                    }
+                }
+                cleaned_facts += conn
+                    .execute(
+                        "UPDATE memory_facts SET status = 'superseded', superseded_note = '关联文章已归档清理', superseded_at = ?2
+                         WHERE source_post_id = ?1 AND status = 'active'",
+                        params![pid, now],
+                    )
+                    .unwrap_or(0);
+            }
         }
-    }
-    if let Ok(conn) = state.pool.get() {
         log_audit(
             &conn,
             "user",
             "post.batch",
             Some("post"),
             None,
-            Some(json!({"action": action, "requested": unique_ids.len(), "affected": affected})),
+            Some(json!({
+                "action": action,
+                "requested": unique_ids.len(),
+                "affected": affected,
+                "unpublished_files": published_slugs.len(),
+                "cleanup_memories": payload.cleanup_memories,
+                "cleaned_memories": cleaned_memories,
+                "cleaned_facts": cleaned_facts,
+            })),
             None,
             "info",
         );
     }
-    success(json!({"action": action, "affected": affected}))
+    success(json!({
+        "action": action,
+        "affected": affected,
+        "cleaned_memories": cleaned_memories,
+        "cleaned_facts": cleaned_facts,
+    }))
 }
 
 async fn update_post(

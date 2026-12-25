@@ -164,24 +164,45 @@ impl LlmAdapter {
                 // Works on Qwen/GLM/vLLM/OpenAI-compatible providers that support disabling thinking.
                 obj.insert("enable_thinking".to_string(), json!(false));
                 obj.insert("thinking".to_string(), json!({"type": "disabled"}));
+                obj.insert("reasoning_effort".to_string(), json!("none"));
             }
         }
 
+        let has_optional_params = has_penalties || disable_thinking;
         let url = format!("{}/chat/completions", base_url.trim().trim_end_matches('/'));
         let data = match self.request_chat_completion(&url, api_key, &payload).await {
             Ok(d) => d,
             Err(LlmError::HttpStatus { status, ref body })
-                if has_penalties && matches!(status, 400 | 422) =>
+                if has_optional_params && matches!(status, 400 | 422) =>
             {
                 let lower = body.to_ascii_lowercase();
                 if lower.contains("penalty")
+                    || lower.contains("thinking")
+                    || lower.contains("reasoning")
                     || lower.contains("unknown")
                     || lower.contains("invalid")
                     || lower.contains("unsupported")
+                    || lower.contains("extra_forbidden")
                 {
                     if let Some(obj) = payload.as_object_mut() {
-                        obj.remove("frequency_penalty");
-                        obj.remove("presence_penalty");
+                        if lower.contains("penalty")
+                            || lower.contains("unknown")
+                            || lower.contains("extra_forbidden")
+                        {
+                            obj.remove("frequency_penalty");
+                            obj.remove("presence_penalty");
+                        }
+                        if lower.contains("thinking")
+                            || lower.contains("reasoning")
+                            || lower.contains("unknown")
+                            || lower.contains("invalid")
+                            || lower.contains("unsupported")
+                            || lower.contains("extra_forbidden")
+                        {
+                            obj.remove("enable_thinking");
+                            obj.remove("thinking");
+                            obj.remove("reasoning_effort");
+                        }
                     }
                     self.request_chat_completion(&url, api_key, &payload)
                         .await?

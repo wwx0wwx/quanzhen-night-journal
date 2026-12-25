@@ -155,6 +155,13 @@
         class="batch-bar"
       >
         <span>{{ t('posts.batchSelected', { n: selectedIds.length }) }}</span>
+        <label class="button-row gap-xs">
+          <input
+            v-model="cleanupMemories"
+            type="checkbox"
+          >
+          <span class="muted">{{ t('posts.batchCleanupMemories') }}</span>
+        </label>
         <div class="button-row">
           <button
             class="btn ghost btn-small"
@@ -438,6 +445,7 @@ const actionError = ref('')
 const actionSuccess = ref('')
 const showTriggerModal = ref(false)
 const selectedIds = ref([])
+const cleanupMemories = ref(false)
 const batchBusy = ref(false)
 const publicBaseUrl = ref('')
 
@@ -587,10 +595,13 @@ async function runBatch(action) {
   actionError.value = ''
   actionSuccess.value = ''
   try {
-    const res = await unwrap(api.post('/posts/batch', { ids: selectedIds.value, action }))
+    const payload = { ids: selectedIds.value, action }
+    if (cleanupMemories.value) payload.cleanup_memories = true
+    const res = await unwrap(api.post('/posts/batch', payload))
     actionSuccess.value = t('posts.batchSuccess', { n: res?.affected ?? selectedIds.value.length })
     toast.success(actionSuccess.value)
     selectedIds.value = []
+    cleanupMemories.value = false
     await load()
   } catch (error) {
     actionError.value = describeError(error, t('posts.actionFailed'))
